@@ -11,6 +11,7 @@
 
 + (BOOL)hasAccessibilityAccess;
 + (BOOL)requestAccessibilityAccess;
++ (BOOL)isAXTrusted;
 + (BOOL)hasInputMonitoringAccess;
 + (BOOL)requestInputMonitoringAccess;
 

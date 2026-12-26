@@ -9,7 +9,7 @@
 #import "EventPoster.h"
 #import "HIDManager.h"
 
-#define APP_VERSION "1.0.1"
+#define APP_VERSION "1.0.2"
 #define PREF_KEY_MAP_MODE @"MapMode"
 #define PREF_KEY_DISPLAY_ID @"TargetDisplayID"
 #define REOPEN_NOTIFICATION @"com.tablet.driver.reopen"
@@ -344,6 +344,11 @@ static NSImage *createMenuBarIcon(void) {
     _permHeader.hidden = !showPerms;
     _axItem.hidden = ax;
     _imItem.hidden = im && !_hid.lastOpenFailedTCC;
+    /* AX can be on while the separate PostEvent grant is still missing;
+     * tell the user to toggle the existing switch off and on again. */
+    _axItem.title = ([EventPoster isAXTrusted] && !ax)
+        ? @"刷新“辅助功能”授权（关闭再开启开关）…"
+        : @"授权“辅助功能”…";
 
     _modeFullItem.state = (_hid.mapMode == MAP_MODE_FULL) ? NSControlStateValueOn : NSControlStateValueOff;
     _modePropItem.state = (_hid.mapMode == MAP_MODE_FORCE_PROPORTIONS) ? NSControlStateValueOn : NSControlStateValueOff;

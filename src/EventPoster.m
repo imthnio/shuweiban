@@ -33,12 +33,33 @@
 }
 
 + (BOOL)hasAccessibilityAccess {
-    return AXIsProcessTrusted() || CGPreflightPostEventAccess();
+    if (@available(macOS 10.15, *)) {
+        /* A driver that only synthesizes events needs the PostEvent TCC grant.
+         * On recent macOS AXIsProcessTrusted() can be true while
+         * CGPreflightPostEventAccess() is still false (separate TCC records),
+         * which used to make the driver look authorized while CGEventPost was
+         * silently dropped. Treat PostEvent as the source of truth. */
+        return CGPreflightPostEventAccess();
+    }
+    return AXIsProcessTrusted();
 }
 
 + (BOOL)requestAccessibilityAccess {
+    if (@available(macOS 10.15, *)) {
+        if (CGPreflightPostEventAccess()) return YES;
+        BOOL granted = CGRequestPostEventAccess();
+        if (!AXIsProcessTrusted()) {
+            NSDictionary *opts = @{ (__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES };
+            AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
+        }
+        return granted;
+    }
     NSDictionary *opts = @{ (__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES };
     return AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
+}
+
++ (BOOL)isAXTrusted {
+    return AXIsProcessTrusted();
 }
 
 + (BOOL)hasInputMonitoringAccess {
