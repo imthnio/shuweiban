@@ -54,7 +54,13 @@ chmod 644 "$APP/Contents/Info.plist" "$APP/Contents/Resources/AppIcon.icns"
 chmod 755 "$ROOT_DIR/pkg/scripts/preinstall" "$ROOT_DIR/pkg/scripts/postinstall"
 chmod 644 "$ROOT_DIR/pkg/payload/Library/LaunchAgents/com.tablet.driver.plist"
 
-codesign --force --deep --sign - --identifier "com.tablet.driver" "$APP"
+# Ad-hoc signing normally yields a cdhash-based designated requirement, so every
+# rebuild changes the App's identity and macOS silently invalidates the existing
+# TCC grants (Input Monitoring / System & App Protection Override) after an
+# upgrade. Pin the designated requirement to the bundle identifier instead so
+# TCC records stay valid across future rebuilds and reinstalls.
+codesign --force --deep --sign - --identifier "com.tablet.driver" \
+  -r='designated => identifier "com.tablet.driver"' "$APP"
 xattr -cr "$ROOT_DIR/pkg/payload" "$ROOT_DIR/pkg/scripts" "$ROOT_DIR/pkg/resources"
 
 echo "=== Building Installer Package ==="
