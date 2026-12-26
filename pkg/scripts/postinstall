@@ -7,7 +7,7 @@ PLIST_PATH="/Library/LaunchAgents/com.tablet.driver.plist"
 if [ -d "$APP_PATH" ]; then
     chown -R root:admin "$APP_PATH" 2>/dev/null || true
     chmod -R u+rwX,go+rX,go-w "$APP_PATH" 2>/dev/null || true
-    chmod 755 "$APP_PATH/Contents/MacOS/TabletDriver" 2>/dev/null || true
+    chmod 755 "$APP_PATH/Contents/MacOS/shuweiban" 2>/dev/null || true
     if [ -f "$APP_PATH/Contents/Resources/uninstall.sh" ]; then
         chmod 755 "$APP_PATH/Contents/Resources/uninstall.sh" 2>/dev/null || true
     fi

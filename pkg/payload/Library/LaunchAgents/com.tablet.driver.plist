@@ -6,7 +6,7 @@
     <string>com.tablet.driver</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/Applications/shuweiban.app/Contents/MacOS/TabletDriver</string>
+        <string>/Applications/shuweiban.app/Contents/MacOS/shuweiban</string>
         <string>--agent</string>
     </array>
     <key>AssociatedBundleIdentifiers</key>

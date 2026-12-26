@@ -9,7 +9,7 @@ fi
 
 # Stop any previous instance of our own driver (current shuweiban.app and the
 # pre-1.0.4 legacy name 数位板驱动.app).
-DRIVER_PROC_PATTERN='^/Applications/(shuweiban|数位板驱动)\.app/Contents/MacOS/TabletDriver'
+DRIVER_PROC_PATTERN='^/Applications/(shuweiban|数位板驱动)\.app/Contents/MacOS/(shuweiban|TabletDriver)'
 if [ -n "$CONSOLE_UID" ]; then
     launchctl bootout "gui/$CONSOLE_UID/com.tablet.driver" 2>/dev/null || true
 fi

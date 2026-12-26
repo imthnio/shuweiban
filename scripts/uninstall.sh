@@ -15,7 +15,7 @@ if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" 
     fi
 fi
 
-pkill -f '^/Applications/(shuweiban|数位板驱动)\.app/Contents/MacOS/TabletDriver' 2>/dev/null || true
+pkill -f '^/Applications/(shuweiban|数位板驱动)\.app/Contents/MacOS/(shuweiban|TabletDriver)' 2>/dev/null || true
 rm -f "/Library/LaunchAgents/com.tablet.driver.plist"
 rm -rf "/Applications/shuweiban.app"
 rm -rf "/Applications/数位板驱动.app"

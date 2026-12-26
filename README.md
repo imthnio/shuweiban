@@ -16,7 +16,7 @@
 
 ## 安装与首次授权
 
-1. 从本仓库 **Releases** 下载 `shuweiban.pkg`（实际文件 `shuweiban-1.0.4.pkg`）。
+1. 从本仓库 **Releases** 下载 `shuweiban.pkg`（实际文件 `shuweiban-1.0.5.pkg`）。
 2. 双击安装包完成安装；驱动会自动注册为登录启动项并在菜单栏右上角显示数位板图标。
 3. **首次授权（macOS 26 及更早版本）**：受 macOS 系统安全保护（SIP）限制，安装包无法静默勾选系统隐私开关。安装完成后驱动会**自动将自身注册进权限列表并跳转到系统设置**：
    - 在自动打开的「系统设置 → 隐私与安全性 → **辅助功能**」中开启「shuweiban」开关；
@@ -35,7 +35,7 @@
 
 - 非破坏性设备探测：
   ```bash
-  "/Applications/shuweiban.app/Contents/MacOS/TabletDriver" --probe
+  "/Applications/shuweiban.app/Contents/MacOS/shuweiban" --probe
   ```
   注意：输入监控权限按“当前调用进程”判定。从终端运行 `--probe` 时权限归属于终端，输出中的 `permissions`/`hid_manager_open` 不代表已安装驱动进程的授权状态（设备枚举与型号识别仍可正常查看）。
 - 完全卸载：

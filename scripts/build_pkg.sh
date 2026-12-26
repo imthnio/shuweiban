@@ -40,16 +40,16 @@ clang -arch arm64 -arch x86_64 -O2 -Wall -Wextra -Werror -fobjc-arc -mmacosx-ver
   "$ROOT_DIR/src/HIDManager.m" \
   "$ROOT_DIR/src/AppMain.m" \
   -framework Cocoa -framework IOKit -framework CoreGraphics -framework ApplicationServices \
-  -o "$ROOT_DIR/build/TabletDriver"
+  -o "$ROOT_DIR/build/shuweiban"
 
 echo "=== Assembling & Signing App Bundle ==="
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$ROOT_DIR/build/TabletDriver" "$APP/Contents/MacOS/TabletDriver"
+cp "$ROOT_DIR/build/shuweiban" "$APP/Contents/MacOS/shuweiban"
 cp "$ROOT_DIR/pkg/Info.plist" "$APP/Contents/Info.plist"
 cp "$ROOT_DIR/build/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp "$ROOT_DIR/scripts/uninstall.sh" "$APP/Contents/Resources/uninstall.sh"
-chmod 755 "$APP/Contents/MacOS/TabletDriver" "$APP/Contents/Resources/uninstall.sh"
+chmod 755 "$APP/Contents/MacOS/shuweiban" "$APP/Contents/Resources/uninstall.sh"
 chmod 644 "$APP/Contents/Info.plist" "$APP/Contents/Resources/AppIcon.icns"
 chmod 755 "$ROOT_DIR/pkg/scripts/preinstall" "$ROOT_DIR/pkg/scripts/postinstall"
 chmod 644 "$ROOT_DIR/pkg/payload/Library/LaunchAgents/com.tablet.driver.plist"
