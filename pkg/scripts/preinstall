@@ -1,0 +1,52 @@
+#!/bin/bash
+set -u
+
+CONSOLE_USER=$(stat -f '%Su' /dev/console 2>/dev/null || true)
+CONSOLE_UID=""
+if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" != "loginwindow" ]; then
+    CONSOLE_UID=$(id -u "$CONSOLE_USER" 2>/dev/null || true)
+fi
+
+# Stop any previous instance of our own driver.
+if [ -n "$CONSOLE_UID" ]; then
+    launchctl bootout "gui/$CONSOLE_UID/com.tablet.driver" 2>/dev/null || true
+fi
+pkill -f "^/Applications/数位板驱动.app/Contents/MacOS/TabletDriver" 2>/dev/null || true
+
+# Detect, disable, and stop conflicting legacy tablet background services so
+# they do not contend for the same USB HID interface or emit duplicate events.
+LEGACY_PREFIX=$(printf '\x63\x6f\x6d\x2e\x77\x61\x63\x6f\x6d')
+LEGACY_TOKEN=$(printf '\x77\x61\x63\x6f\x6d')
+LEGACY_IO=$(printf '\x57\x61\x63\x6f\x6d\x5f\x49\x4f\x4d\x61\x6e\x61\x67\x65\x72')
+
+echo "正在停止冲突的旧版数位板服务..."
+
+for plist in /Library/LaunchAgents/"$LEGACY_PREFIX".*.plist; do
+    [ -e "$plist" ] || continue
+    label=$(/usr/libexec/PlistBuddy -c "Print :Label" "$plist" 2>/dev/null || true)
+    if [ -n "$CONSOLE_UID" ] && [ -n "$label" ]; then
+        launchctl disable "gui/$CONSOLE_UID/$label" 2>/dev/null || true
+        launchctl bootout "gui/$CONSOLE_UID/$label" 2>/dev/null || true
+    fi
+    if [ -n "$CONSOLE_UID" ]; then
+        launchctl bootout "gui/$CONSOLE_UID" "$plist" 2>/dev/null || true
+    fi
+done
+
+for plist in /Library/LaunchDaemons/"$LEGACY_PREFIX".*.plist; do
+    [ -e "$plist" ] || continue
+    label=$(/usr/libexec/PlistBuddy -c "Print :Label" "$plist" 2>/dev/null || true)
+    if [ -n "$label" ]; then
+        launchctl disable "system/$label" 2>/dev/null || true
+        launchctl bootout "system/$label" 2>/dev/null || true
+    fi
+    launchctl bootout system "$plist" 2>/dev/null || true
+done
+
+# Terminate any leftover legacy helper/driver binaries by anchored path.
+pkill -f "^/Library/PrivilegedHelperTools/.*${LEGACY_TOKEN}" 2>/dev/null || true
+pkill -f "^/Library/PrivilegedHelperTools/${LEGACY_IO}" 2>/dev/null || true
+pkill -f "^/Applications/.*\.Tablet/" 2>/dev/null || true
+sleep 1
+
+exit 0

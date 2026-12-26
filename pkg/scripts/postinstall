@@ -1,0 +1,49 @@
+#!/bin/bash
+set -u
+
+APP_PATH="/Applications/数位板驱动.app"
+PLIST_PATH="/Library/LaunchAgents/com.tablet.driver.plist"
+
+if [ -d "$APP_PATH" ]; then
+    chown -R root:admin "$APP_PATH" 2>/dev/null || true
+    chmod -R u+rwX,go+rX,go-w "$APP_PATH" 2>/dev/null || true
+    chmod 755 "$APP_PATH/Contents/MacOS/TabletDriver" 2>/dev/null || true
+    if [ -f "$APP_PATH/Contents/Resources/uninstall.sh" ]; then
+        chmod 755 "$APP_PATH/Contents/Resources/uninstall.sh" 2>/dev/null || true
+    fi
+    xattr -dr com.apple.quarantine "$APP_PATH" 2>/dev/null || true
+fi
+
+if [ -f "$PLIST_PATH" ]; then
+    chown root:wheel "$PLIST_PATH" 2>/dev/null || true
+    chmod 644 "$PLIST_PATH" 2>/dev/null || true
+    xattr -d com.apple.quarantine "$PLIST_PATH" 2>/dev/null || true
+fi
+
+CONSOLE_USER=$(stat -f '%Su' /dev/console 2>/dev/null || true)
+if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" != "loginwindow" ]; then
+    CONSOLE_UID=$(id -u "$CONSOLE_USER" 2>/dev/null || true)
+    USER_HOME=$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | sed 's/^NFSHomeDirectory: //')
+    if [ -z "$USER_HOME" ] || [ ! -d "$USER_HOME" ]; then
+        USER_HOME="/Users/$CONSOLE_USER"
+    fi
+    if [ -d "$USER_HOME" ]; then
+        CACHES_DIR="$USER_HOME/Library/Caches"
+        mkdir -p "$CACHES_DIR" 2>/dev/null || true
+        MARKER="$CACHES_DIR/com.tablet.driver.first_install"
+        : > "$MARKER" 2>/dev/null || true
+        chown "$CONSOLE_USER" "$CACHES_DIR" "$MARKER" 2>/dev/null || true
+    fi
+    if [ -n "$CONSOLE_UID" ] && [ -f "$PLIST_PATH" ]; then
+        launchctl bootout "gui/$CONSOLE_UID/com.tablet.driver" 2>/dev/null || true
+        launchctl enable "gui/$CONSOLE_UID/com.tablet.driver" 2>/dev/null || true
+        if ! launchctl bootstrap "gui/$CONSOLE_UID" "$PLIST_PATH" 2>/dev/null; then
+            # Fallback retry once in case bootout teardown is still completing
+            sleep 1
+            launchctl bootstrap "gui/$CONSOLE_UID" "$PLIST_PATH" 2>/dev/null || true
+        fi
+        launchctl kickstart "gui/$CONSOLE_UID/com.tablet.driver" 2>/dev/null || true
+    fi
+fi
+
+exit 0

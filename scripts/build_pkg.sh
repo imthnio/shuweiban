@@ -1,0 +1,65 @@
+#!/bin/bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+OUT_PKG="${1:-$ROOT_DIR/build/数位板驱动.pkg}"
+APP="$ROOT_DIR/pkg/payload/Applications/数位板驱动.app"
+
+mkdir -p "$ROOT_DIR/build" "$ROOT_DIR/pkg/payload/Applications"
+
+echo "=== Generating AppIcon.icns ==="
+swift "$ROOT_DIR/scripts/make_icon.swift" "$ROOT_DIR/build/AppIcon.icns"
+
+echo "=== Building & Running Unit Tests ==="
+clang -O2 -Wall -Wextra -Werror -I"$ROOT_DIR/src" \
+  "$ROOT_DIR/src/TabletModels.c" \
+  "$ROOT_DIR/src/TabletMapper.c" \
+  "$ROOT_DIR/tests/run_tests.c" \
+  -lm -o "$ROOT_DIR/build/run_tests"
+"$ROOT_DIR/build/run_tests"
+
+echo "=== Compiling Universal Binary (arm64 + x86_64) ==="
+clang -arch arm64 -arch x86_64 -O2 -Wall -Wextra -Werror -fobjc-arc -mmacosx-version-min=13.0 \
+  -I"$ROOT_DIR/src" \
+  "$ROOT_DIR/src/TabletModels.c" \
+  "$ROOT_DIR/src/TabletMapper.c" \
+  "$ROOT_DIR/src/EventPoster.m" \
+  "$ROOT_DIR/src/HIDManager.m" \
+  "$ROOT_DIR/src/AppMain.m" \
+  -framework Cocoa -framework IOKit -framework CoreGraphics -framework ApplicationServices \
+  -o "$ROOT_DIR/build/TabletDriver"
+
+echo "=== Assembling & Signing App Bundle ==="
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$ROOT_DIR/build/TabletDriver" "$APP/Contents/MacOS/TabletDriver"
+cp "$ROOT_DIR/pkg/Info.plist" "$APP/Contents/Info.plist"
+cp "$ROOT_DIR/build/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+cp "$ROOT_DIR/scripts/uninstall.sh" "$APP/Contents/Resources/uninstall.sh"
+chmod 755 "$APP/Contents/MacOS/TabletDriver" "$APP/Contents/Resources/uninstall.sh"
+chmod 644 "$APP/Contents/Info.plist" "$APP/Contents/Resources/AppIcon.icns"
+chmod 755 "$ROOT_DIR/pkg/scripts/preinstall" "$ROOT_DIR/pkg/scripts/postinstall"
+chmod 644 "$ROOT_DIR/pkg/payload/Library/LaunchAgents/com.tablet.driver.plist"
+
+codesign --force --deep --sign - --identifier "com.tablet.driver" "$APP"
+xattr -cr "$ROOT_DIR/pkg/payload" "$ROOT_DIR/pkg/scripts" "$ROOT_DIR/pkg/resources"
+
+echo "=== Building Installer Package ==="
+rm -f "$ROOT_DIR/build/component.pkg" "$OUT_PKG"
+COPYFILE_DISABLE=1 pkgbuild \
+  --root "$ROOT_DIR/pkg/payload" \
+  --component-plist "$ROOT_DIR/pkg/component.plist" \
+  --scripts "$ROOT_DIR/pkg/scripts" \
+  --identifier "com.tablet.driver" \
+  --version "1.0.0" \
+  --install-location "/" \
+  --ownership recommended \
+  "$ROOT_DIR/build/component.pkg"
+
+COPYFILE_DISABLE=1 productbuild \
+  --distribution "$ROOT_DIR/pkg/Distribution.xml" \
+  --resources "$ROOT_DIR/pkg/resources" \
+  --package-path "$ROOT_DIR/build" \
+  "$OUT_PKG"
+
+echo "Built: $OUT_PKG"

@@ -1,0 +1,4 @@
+build/
+pkg/payload/Applications/
+*.pkg
+.DS_Store
