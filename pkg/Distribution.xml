@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
-    <title>数位板驱动</title>
+    <title>shuweiban</title>
     <options customize="never" require-scripts="true" rootVolumeOnly="true" hostArchitectures="arm64,x86_64"/>
     <volume-check>
         <allowed-os-versions>
@@ -18,5 +18,5 @@
     <choice id="com.tablet.driver" visible="false">
         <pkg-ref id="com.tablet.driver"/>
     </choice>
-    <pkg-ref id="com.tablet.driver" version="1.0.3" onConclusion="none">component.pkg</pkg-ref>
+    <pkg-ref id="com.tablet.driver" version="1.0.4" onConclusion="none">component.pkg</pkg-ref>
 </installer-gui-script>

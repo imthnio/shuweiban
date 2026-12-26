@@ -15,8 +15,9 @@ if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" 
     fi
 fi
 
-pkill -f "^/Applications/数位板驱动.app/Contents/MacOS/TabletDriver" 2>/dev/null || true
+pkill -f '^/Applications/(shuweiban|数位板驱动)\.app/Contents/MacOS/TabletDriver' 2>/dev/null || true
 rm -f "/Library/LaunchAgents/com.tablet.driver.plist"
+rm -rf "/Applications/shuweiban.app"
 rm -rf "/Applications/数位板驱动.app"
 if [ -n "${CONSOLE_USER:-}" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" != "loginwindow" ]; then
     USER_HOME=$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | sed 's/^NFSHomeDirectory: //')
@@ -28,4 +29,4 @@ if [ -n "${CONSOLE_USER:-}" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_US
 fi
 pkgutil --forget com.tablet.driver 2>/dev/null || true
 
-echo "数位板驱动已卸载。"
+echo "shuweiban 已卸载。"

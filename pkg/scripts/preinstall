@@ -7,21 +7,27 @@ if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" 
     CONSOLE_UID=$(id -u "$CONSOLE_USER" 2>/dev/null || true)
 fi
 
-# Stop any previous instance of our own driver.
+# Stop any previous instance of our own driver (current shuweiban.app and the
+# pre-1.0.4 legacy name 数位板驱动.app).
+DRIVER_PROC_PATTERN='^/Applications/(shuweiban|数位板驱动)\.app/Contents/MacOS/TabletDriver'
 if [ -n "$CONSOLE_UID" ]; then
     launchctl bootout "gui/$CONSOLE_UID/com.tablet.driver" 2>/dev/null || true
 fi
-pkill -f "^/Applications/数位板驱动.app/Contents/MacOS/TabletDriver" 2>/dev/null || true
+pkill -f "$DRIVER_PROC_PATTERN" 2>/dev/null || true
 # Wait for the old instance to exit and release the single-instance lock /
 # restore mouse mode. Without this wait an upgrade can race: the freshly
 # bootstrapped agent fails to take the lock and exits, leaving no driver.
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-    pgrep -f "^/Applications/数位板驱动.app/Contents/MacOS/TabletDriver" >/dev/null 2>&1 || break
+    pgrep -f "$DRIVER_PROC_PATTERN" >/dev/null 2>&1 || break
     sleep 0.25
 done
-if pgrep -f "^/Applications/数位板驱动.app/Contents/MacOS/TabletDriver" >/dev/null 2>&1; then
-    pkill -9 -f "^/Applications/数位板驱动.app/Contents/MacOS/TabletDriver" 2>/dev/null || true
+if pgrep -f "$DRIVER_PROC_PATTERN" >/dev/null 2>&1; then
+    pkill -9 -f "$DRIVER_PROC_PATTERN" 2>/dev/null || true
     sleep 0.3
+fi
+# Remove the legacy app bundle so only one com.tablet.driver bundle remains.
+if [ -d "/Applications/数位板驱动.app" ]; then
+    rm -rf "/Applications/数位板驱动.app" 2>/dev/null || true
 fi
 
 # Detect, disable, and stop conflicting legacy tablet background services so

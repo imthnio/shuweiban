@@ -1,7 +1,7 @@
 #!/bin/bash
 set -u
 
-APP_PATH="/Applications/数位板驱动.app"
+APP_PATH="/Applications/shuweiban.app"
 PLIST_PATH="/Library/LaunchAgents/com.tablet.driver.plist"
 
 if [ -d "$APP_PATH" ]; then

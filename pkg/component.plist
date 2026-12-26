@@ -12,7 +12,7 @@
         <key>BundleOverwriteAction</key>
         <string>upgrade</string>
         <key>RootRelativeBundlePath</key>
-        <string>Applications/数位板驱动.app</string>
+        <string>Applications/shuweiban.app</string>
     </dict>
 </array>
 </plist>

@@ -9,7 +9,7 @@
 #import "EventPoster.h"
 #import "HIDManager.h"
 
-#define APP_VERSION "1.0.3"
+#define APP_VERSION "1.0.4"
 #define PREF_KEY_MAP_MODE @"MapMode"
 #define PREF_KEY_DISPLAY_ID @"TargetDisplayID"
 #define REOPEN_NOTIFICATION @"com.tablet.driver.reopen"
@@ -241,9 +241,9 @@ static NSImage *createMenuBarIcon(void) {
 - (void)buildStatusBar {
     _statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength];
     _statusItem.button.image = createMenuBarIcon();
-    _statusItem.button.toolTip = @"数位板驱动";
+    _statusItem.button.toolTip = @"shuweiban";
 
-    _menu = [[NSMenu alloc] initWithTitle:@"数位板驱动"];
+    _menu = [[NSMenu alloc] initWithTitle:@"shuweiban"];
 
     _statusLine = [[NSMenuItem alloc] initWithTitle:@"未检测到数位板" action:nil keyEquivalent:@""];
     _statusLine.enabled = NO;
@@ -327,17 +327,17 @@ static NSImage *createMenuBarIcon(void) {
         _statusLine.title = @"等待系统权限授权";
         _statusItem.length = NSVariableStatusItemLength;
         _statusItem.button.title = @" !";
-        _statusItem.button.toolTip = @"数位板驱动（等待系统权限授权）";
+        _statusItem.button.toolTip = @"shuweiban（等待系统权限授权）";
     } else if (_hid.connectedModelName) {
         _statusLine.title = [NSString stringWithFormat:@"已连接：%@", _hid.connectedModelName];
         _statusItem.length = NSSquareStatusItemLength;
         _statusItem.button.title = @"";
-        _statusItem.button.toolTip = [NSString stringWithFormat:@"数位板驱动（已连接：%@）", _hid.connectedModelName];
+        _statusItem.button.toolTip = [NSString stringWithFormat:@"shuweiban（已连接：%@）", _hid.connectedModelName];
     } else {
         _statusLine.title = @"未检测到数位板";
         _statusItem.length = NSSquareStatusItemLength;
         _statusItem.button.title = @"";
-        _statusItem.button.toolTip = @"数位板驱动（未检测到数位板）";
+        _statusItem.button.toolTip = @"shuweiban（未检测到数位板）";
     }
 
     BOOL showPerms = (!ax || !im || _hid.lastOpenFailedTCC);
@@ -572,7 +572,7 @@ int main(int argc, const char *argv[]) {
         BOOL tccRestarted = NO;
         for (int i = 1; i < argc; i++) {
             if (strcmp(argv[i], "--version") == 0) {
-                printf("数位板驱动 %s\n", APP_VERSION);
+                printf("shuweiban %s\n", APP_VERSION);
                 return 0;
             }
             if (strcmp(argv[i], "--probe") == 0) {

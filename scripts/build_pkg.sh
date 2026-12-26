@@ -2,8 +2,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-OUT_PKG="${1:-$ROOT_DIR/build/数位板驱动.pkg}"
-APP="$ROOT_DIR/pkg/payload/Applications/数位板驱动.app"
+OUT_PKG="${1:-$ROOT_DIR/build/shuweiban.pkg}"
+APP="$ROOT_DIR/pkg/payload/Applications/shuweiban.app"
 
 VERSION="$(sed -n 's/^#define APP_VERSION "\([^"]*\)".*/\1/p' "$ROOT_DIR/src/AppMain.m" | head -1)"
 if [ -z "$VERSION" ]; then
@@ -80,6 +80,20 @@ COPYFILE_DISABLE=1 productbuild \
   --resources "$ROOT_DIR/pkg/resources" \
   --package-path "$ROOT_DIR/build" \
   "$OUT_PKG"
+
+echo "=== Attaching Tablet Icon to Installer Package ==="
+# Finder/Installer show a generic package icon for xar archives; attach the
+# tablet .icns as a custom icon resource so the .pkg itself carries the icon.
+ICNS_SRC="$ROOT_DIR/build/AppIcon.icns"
+ICNS_TMP="$ROOT_DIR/build/pkgicon.icns"
+RSRC_TMP="$ROOT_DIR/build/pkgicon.rsrc"
+cp "$ICNS_SRC" "$ICNS_TMP"
+sips -i "$ICNS_TMP" >/dev/null 2>&1 || true
+if DeRez -only icns "$ICNS_TMP" > "$RSRC_TMP" 2>/dev/null && [ -s "$RSRC_TMP" ]; then
+  Rez -append "$RSRC_TMP" -o "$OUT_PKG" 2>/dev/null || true
+  SetFile -a C "$OUT_PKG" 2>/dev/null || true
+fi
+rm -f "$ICNS_TMP" "$RSRC_TMP"
 
 echo "Built: $OUT_PKG"
 shasum -a 256 "$OUT_PKG"
