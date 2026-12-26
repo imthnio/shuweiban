@@ -1,13 +1,15 @@
 #import <Cocoa/Cocoa.h>
 #import <CoreGraphics/CoreGraphics.h>
 #include <fcntl.h>
+#include <mach-o/dyld.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <sys/file.h>
 #include <unistd.h>
 #import "EventPoster.h"
 #import "HIDManager.h"
 
-#define APP_VERSION "1.0.0"
+#define APP_VERSION "1.0.1"
 #define PREF_KEY_MAP_MODE @"MapMode"
 #define PREF_KEY_DISPLAY_ID @"TargetDisplayID"
 #define REOPEN_NOTIFICATION @"com.tablet.driver.reopen"
@@ -96,6 +98,7 @@ static NSImage *createMenuBarIcon(void) {
     BOOL _prevInputMonitoring;
     BOOL _promptedOnce;
     BOOL _shuttingDown;
+    NSTimeInterval _lastStartRetryTime;
 }
 
 - (instancetype)initWithAgentMode:(BOOL)agentMode tccRestarted:(BOOL)tccRestarted {
@@ -175,17 +178,21 @@ static NSImage *createMenuBarIcon(void) {
         __weak typeof(self) weakSelf = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) s = weakSelf;
-            if (!s) return;
+            if (!s || s->_shuttingDown) return;
             BOOL ax = [EventPoster hasAccessibilityAccess];
             BOOL im = [EventPoster hasInputMonitoringAccess];
-            if (!ax) [EventPoster requestAccessibilityAccess];
-            if (!im) [EventPoster requestInputMonitoringAccess];
             s->_promptedOnce = YES;
+            /* Two-step guidance: request Accessibility first, then let the TCC
+             * poll request Input Monitoring and jump to its pane once AX is on.
+             * Requesting both at once stacks two system dialogs and fights over
+             * which Settings pane opens. */
             if (!ax) {
+                [EventPoster requestAccessibilityAccess];
                 s->_guidedWaitingForAX = YES;
                 NSURL *url = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"];
                 [[NSWorkspace sharedWorkspace] openURL:url];
             } else if (!im) {
+                [EventPoster requestInputMonitoringAccess];
                 NSURL *url = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"];
                 [[NSWorkspace sharedWorkspace] openURL:url];
             }
@@ -225,8 +232,8 @@ static NSImage *createMenuBarIcon(void) {
     _promptedOnce = YES;
     if (![EventPoster hasAccessibilityAccess]) {
         [EventPoster requestAccessibilityAccess];
-    }
-    if (![EventPoster hasInputMonitoringAccess]) {
+        _guidedWaitingForAX = YES;
+    } else if (![EventPoster hasInputMonitoringAccess]) {
         [EventPoster requestInputMonitoringAccess];
     }
 }
@@ -277,7 +284,7 @@ static NSImage *createMenuBarIcon(void) {
     reinitItem.target = self;
     [_menu addItem:reinitItem];
 
-    NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"退出驱动" action:@selector(quitDriver:) keyEquivalent:@"q"];
+    NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"退出驱动" action:@selector(quitDriver:) keyEquivalent:@""];
     quitItem.target = self;
     [_menu addItem:quitItem];
 
@@ -345,7 +352,7 @@ static NSImage *createMenuBarIcon(void) {
 }
 
 - (void)updateTCCPolling {
-    BOOL needPoll = ![self allPermissionsGranted] || _hid.lastOpenFailedTCC;
+    BOOL needPoll = ![self allPermissionsGranted] || _hid.lastOpenFailedTCC || !_hid.isStarted;
     if (needPoll && !_tccTimer) {
         _tccTimer = [NSTimer scheduledTimerWithTimeInterval:1.5
                                                      target:self
@@ -368,8 +375,12 @@ static NSImage *createMenuBarIcon(void) {
             [[NSWorkspace sharedWorkspace] openURL:url];
         }
     }
+
     BOOL imNow = [EventPoster hasInputMonitoringAccess];
-    if (imNow && (!_prevInputMonitoring || _hid.lastOpenFailedTCC)) {
+    BOOL permissionJustGranted = (imNow && !_prevInputMonitoring);
+    BOOL tccFailureUnhandled = (_hid.lastOpenFailedTCC && !_tccRestarted);
+
+    if (imNow && (permissionJustGranted || tccFailureUnhandled)) {
         _prevInputMonitoring = YES;
         /* Restart cleanly via execv AT MOST ONCE if macOS previously denied IOHIDDeviceOpen,
          * so the process receives the refreshed TCC token without reboot or infinite loop. */
@@ -384,11 +395,23 @@ static NSImage *createMenuBarIcon(void) {
                 char *args[] = { g_argv0, "--tcc-restarted", NULL };
                 execv(g_argv0, args);
             }
+            /* execv failed: fall through to an in-process restart. */
         }
         [_hid stopAndRestoreMouseMode:NO];
         [_hid start];
     } else {
         _prevInputMonitoring = imNow;
+        /* Throttled recovery for persistent failures (TCC token still stale
+         * after the one-shot execv, or a non-permission open failure). Never
+         * tear down and reopen the device every poll tick. */
+        if (imNow && (_hid.lastOpenFailedTCC || !_hid.isStarted) && !_hid.isDeviceOpen) {
+            NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+            if (now - _lastStartRetryTime >= 5.0) {
+                _lastStartRetryTime = now;
+                [_hid stopAndRestoreMouseMode:NO];
+                [_hid start];
+            }
+        }
     }
     [self updateMenuState];
     [self updateTCCPolling];
@@ -478,13 +501,25 @@ static NSImage *createMenuBarIcon(void) {
 
 - (void)onReopen:(NSNotification *)n {
     (void)n;
+    [self popUpStatusMenu];
+}
+
+- (void)popUpStatusMenu {
     [self updateMenuState];
     if (![self allPermissionsGranted]) {
         [self promptMissingPermissionsOnce];
     }
+    [NSApp activateIgnoringOtherApps:YES];
     if (_statusItem.button) {
         [_statusItem.button performClick:nil];
     }
+}
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
+    (void)sender;
+    (void)flag;
+    [self popUpStatusMenu];
+    return NO;
 }
 
 - (void)tabletHIDManager:(TabletHIDManager *)manager
@@ -513,7 +548,17 @@ static NSImage *createMenuBarIcon(void) {
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
-        if (argc > 0 && argv[0]) {
+        char exePath[PATH_MAX];
+        uint32_t exeSize = sizeof(exePath);
+        if (_NSGetExecutablePath(exePath, &exeSize) == 0) {
+            char resolved[PATH_MAX];
+            if (realpath(exePath, resolved) != NULL) {
+                strncpy(g_argv0, resolved, sizeof(g_argv0) - 1);
+            } else {
+                strncpy(g_argv0, exePath, sizeof(g_argv0) - 1);
+            }
+            g_argv0[sizeof(g_argv0) - 1] = '\0';
+        } else if (argc > 0 && argv[0]) {
             strncpy(g_argv0, argv[0], sizeof(g_argv0) - 1);
             g_argv0[sizeof(g_argv0) - 1] = '\0';
         }
@@ -537,12 +582,16 @@ int main(int argc, const char *argv[]) {
         }
 
         if (!acquireSingleInstanceLock()) {
-            /* Already running: notify existing instance to pop its status menu. */
-            [[NSDistributedNotificationCenter defaultCenter]
-                postNotificationName:REOPEN_NOTIFICATION
-                              object:nil
-                            userInfo:nil
-                  deliverImmediately:YES];
+            /* Already running. A manual double-click pops the status menu;
+             * a login-time LaunchAgent start stays silent when another
+             * instance (e.g. one launched from Finder) is already driving. */
+            if (!agentMode) {
+                [[NSDistributedNotificationCenter defaultCenter]
+                    postNotificationName:REOPEN_NOTIFICATION
+                                  object:nil
+                                userInfo:nil
+                      deliverImmediately:YES];
+            }
             return 0;
         }
 

@@ -224,11 +224,90 @@ static void test_state_machine(void) {
     g_tests_run++;
 }
 
+static void test_fallback_specs(void) {
+    TabletPacket pkt;
+
+    /* Unknown GD20-style device: 16-byte report 0x10 (was mis-guessed as GD16). */
+    TabletSpec fb20 = TabletMakeFallbackSpec(0x9999, "Unknown", 16, 37400, 21000, 8191);
+    assert(fb20.protocol == PROTO_UNKNOWN && fb20.has_tilt);
+    uint8_t r20[16] = {
+        0x10, 0x61, 0x00,
+        0x01, 0x02, 0x00,
+        0x03, 0x04, 0x00,
+        0xFF, 0x1F,
+        0xE2, 0xFF,
+        0x1E, 0x00,
+        7
+    };
+    assert(TabletDecodePacket(&fb20, r20, sizeof(r20), &pkt));
+    assert(pkt.in_proximity && pkt.raw_x == 0x0201 && pkt.raw_y == 0x0403);
+    assert(pkt.raw_pressure == 8191 && pkt.tilt_x == -30 && pkt.tilt_y == 30);
+
+    /* Unknown GD16-style device: 17-byte report 0x10. */
+    TabletSpec fb16 = TabletMakeFallbackSpec(0x9998, "Unknown", 17, 15200, 9500, 8191);
+    uint8_t r16[17] = {
+        0x10, 0x63,
+        0x34, 0x12, 0x00,
+        0x78, 0x56, 0x00,
+        0x00, 0x10,
+        (uint8_t)(-20), 35,
+        0, 0, 0, 0, 5
+    };
+    assert(TabletDecodePacket(&fb16, r16, sizeof(r16), &pkt));
+    assert(pkt.raw_x == 0x1234 && pkt.raw_y == 0x5678 && pkt.raw_pressure == 4096);
+    assert(pkt.tilt_x == -20 && pkt.tilt_y == 35);
+
+    /* Unknown CCT-style device: 10-byte report 0x02. */
+    TabletSpec fbc = TabletMakeFallbackSpec(0x9997, "Unknown", 10, 15200, 9500, 2047);
+    uint8_t rc[10] = { 0x02, 0xE0, 0xB0, 0x1D, 0x8E, 0x12, 0x00, 0x00, 0x0A, 0x00 };
+    assert(TabletDecodePacket(&fbc, rc, sizeof(rc), &pkt));
+    assert(pkt.in_proximity && pkt.raw_x == 7600 && pkt.raw_y == 4750 && pkt.raw_pressure == 0);
+
+    g_tests_run++;
+}
+
+static void test_reset_state(void) {
+    const TabletSpec *spec = TabletFindSpec(0x037A);
+    TabletRect disp = { 0.0, 0.0, 1000.0, 1000.0 };
+    TabletStateMachine sm;
+    TabletStateInit(&sm, 0.5);
+    TabletAction acts[TABLET_MAX_ACTIONS];
+
+    /* Hover with eraser, then reset: UP/LEAVE must keep eraser pointer type. */
+    TabletPacket p = { .valid = true, .in_proximity = true, .raw_x = 7600, .raw_y = 4750,
+                       .raw_pressure = 0, .is_eraser = true };
+    size_t n = TabletStateProcess(&sm, spec, &p, disp, MAP_MODE_FULL, 10.0, acts, TABLET_MAX_ACTIONS);
+    assert(n >= 1 && acts[0].type == ACTION_PROXIMITY_ENTER && acts[0].is_eraser);
+
+    p.tip_down = true; p.raw_pressure = 800;
+    n = TabletStateProcess(&sm, spec, &p, disp, MAP_MODE_FULL, 10.05, acts, TABLET_MAX_ACTIONS);
+    assert(n == 1 && acts[0].type == ACTION_LEFT_DOWN && acts[0].is_eraser);
+
+    n = TabletStateReset(&sm, acts, TABLET_MAX_ACTIONS);
+    assert(n == 2);
+    assert(acts[0].type == ACTION_LEFT_UP && acts[0].is_eraser && acts[0].pointer_type == 3);
+    assert(acts[1].type == ACTION_PROXIMITY_LEAVE && acts[1].is_eraser && acts[1].pointer_type == 3);
+    assert(sm.first_down_time_sec == 0.0 && sm.click_state == 1);
+
+    /* A tap right after reset must be click_state 1, not a double click. */
+    TabletPacket tap = { .valid = true, .in_proximity = true, .raw_x = 7600, .raw_y = 4750,
+                         .raw_pressure = 500, .tip_down = true };
+    n = TabletStateProcess(&sm, spec, &tap, disp, MAP_MODE_FULL, 10.10, acts, TABLET_MAX_ACTIONS);
+    assert(n >= 1);
+    size_t downIdx = 0;
+    while (downIdx < n && acts[downIdx].type != ACTION_LEFT_DOWN) downIdx++;
+    assert(downIdx < n && acts[downIdx].click_state == 1);
+
+    g_tests_run++;
+}
+
 int main(void) {
     test_ctl472_packets();
     test_gd16_gd20_ud_packets();
     test_coordinate_mapping();
     test_state_machine();
+    test_fallback_specs();
+    test_reset_state();
     printf("All %d unit test suites passed (%zu hardware models registered).\n",
            g_tests_run, TabletSpecCount());
     return 0;

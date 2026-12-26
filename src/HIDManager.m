@@ -99,10 +99,12 @@ static void onDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSumm
 
 @interface TabletHIDManager ()
 - (void)handleDeviceMatched:(IOHIDDeviceRef)device;
+- (void)openMatchedDevice:(IOHIDDeviceRef)device retryAttempt:(int)attempt;
 - (void)handleDeviceRemoved:(IOHIDDeviceRef)device;
 - (void)handleInputReport:(uint8_t *)report length:(CFIndex)len;
 - (void)refreshDisplayBounds;
 - (void)flushActions:(const TabletAction *)actions count:(size_t)count;
+- (void)restartManagerForRecovery;
 @end
 
 @implementation TabletHIDManager {
@@ -116,6 +118,7 @@ static void onDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSumm
     EventPoster *_poster;
     BOOL _started;
     BOOL _sleeping;
+    BOOL _deviceWasOpenBeforeSleep;
     BOOL _displayCallbackRegistered;
     NSString *_connectedModelName;
     uint16_t _connectedProductID;
@@ -150,6 +153,10 @@ static void onDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSumm
 
 - (BOOL)isDeviceOpen {
     return _activeDevice != NULL;
+}
+
+- (BOOL)isStarted {
+    return _started;
 }
 
 - (BOOL)lastOpenFailedTCC {
@@ -221,16 +228,17 @@ static void onDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSumm
 
     IOReturn kr = IOHIDManagerOpen(_hidManager, kIOHIDOptionsTypeNone);
     if (kr != kIOReturnSuccess) {
-        if (kr == kIOReturnNotPermitted) {
-            _lastOpenFailedTCC = YES;
-            [self notifyDelegate];
-        }
+        _lastOpenFailedTCC = (kr == kIOReturnNotPermitted);
+        [self notifyDelegate];
         IOHIDManagerUnscheduleFromRunLoop(_hidManager, CFRunLoopGetMain(), kCFRunLoopCommonModes);
         CFRelease(_hidManager);
         _hidManager = NULL;
         return NO;
     }
 
+    /* Manager opened successfully: any earlier TCC open failure is stale.
+     * Device-level failures are re-recorded in openMatchedDevice:. */
+    _lastOpenFailedTCC = NO;
     _started = YES;
     /* Match callback automatically fires on runloop for already-connected devices. */
     return YES;
@@ -286,12 +294,29 @@ static void onDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSumm
 
 - (void)handleSystemWillSleep {
     _sleeping = YES;
+    _deviceWasOpenBeforeSleep = (_activeDevice != NULL);
     [self resetStateAndEmitReleases];
 }
 
 - (void)handleSystemDidWake {
     _sleeping = NO;
-    if (!_activeDevice) return;
+    if (!_activeDevice) {
+        /* Device disappeared while asleep. If it was open before sleep, restart
+         * the manager once so a device that failed to re-trigger matching is
+         * re-enumerated instead of leaving the driver dead until replug. */
+        if (_deviceWasOpenBeforeSleep && _started) {
+            _deviceWasOpenBeforeSleep = NO;
+            __weak typeof(self) weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) s = weakSelf;
+                if (s && s->_started && !s->_sleeping && !s->_activeDevice) {
+                    [s restartManagerForRecovery];
+                }
+            });
+        }
+        return;
+    }
+    _deviceWasOpenBeforeSleep = NO;
     /* Hardware resets to mouse mode across sleep; re-send tablet mode with staggered retries. */
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -303,9 +328,19 @@ static void onDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSumm
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) s = weakSelf;
         if (s && s->_activeDevice && !s->_sleeping) {
-            setDeviceModeWithRetry(s->_activeDevice, 0x02, 3);
+            /* If the handle went stale across sleep, re-enumerate once. */
+            if (!setDeviceModeWithRetry(s->_activeDevice, 0x02, 3)) {
+                [s restartManagerForRecovery];
+            }
         }
     });
+}
+
+- (void)restartManagerForRecovery {
+    if (_sleeping) return;
+    [self stopAndRestoreMouseMode:NO];
+    [self start];
+    [self notifyDelegate];
 }
 
 - (void)handleDeviceMatched:(IOHIDDeviceRef)device {
@@ -323,13 +358,37 @@ static void onDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSumm
     /* Already driving another tablet? Ignore secondary interface. */
     if (_activeDevice != NULL) return;
 
+    [self openMatchedDevice:device retryAttempt:0];
+}
+
+- (void)openMatchedDevice:(IOHIDDeviceRef)device retryAttempt:(int)attempt {
+    if (!device || _activeDevice == device || _activeDevice != NULL || !_started) return;
+
+    uint32_t pid = getIntProperty(device, CFSTR(kIOHIDProductIDKey));
+    const TabletSpec *known = TabletFindSpec((uint16_t)pid);
+
     /* macOS 10.15+: MUST open with kIOHIDOptionsTypeNone (0), never SeizeDevice. */
     IOReturn kr = IOHIDDeviceOpen(device, kIOHIDOptionsTypeNone);
     if (kr != kIOReturnSuccess) {
-        if (kr == kIOReturnNotPermitted) {
+        BOOL tccFailure = (kr == kIOReturnNotPermitted);
+        if (tccFailure) {
             _lastOpenFailedTCC = YES;
         }
         [self notifyDelegate];
+        if (!tccFailure && attempt < 3) {
+            /* Transient failures (hub reset during hot-plug, brief exclusive
+             * access by another client) recover with a short backoff retry. */
+            CFRetain(device);
+            double delay = (attempt == 0) ? 0.5 : ((attempt == 1) ? 1.5 : 3.0);
+            __weak typeof(self) weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) s = weakSelf;
+                if (s) {
+                    [s openMatchedDevice:device retryAttempt:attempt + 1];
+                }
+                CFRelease(device);
+            });
+        }
         return;
     }
 
@@ -348,20 +407,29 @@ static void onDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSumm
         _activeSpec = TabletMakeFallbackSpec((uint16_t)pid, prod.UTF8String, maxIn, dx, dy, dp);
         _connectedModelName = (prod.length > 0) ? prod : @"通用数位板";
     }
+
+    size_t needed = (maxIn > 64) ? (size_t)maxIn : 64;
+    if (needed > _reportBufferSize) {
+        uint8_t *newBuf = realloc(_reportBuffer, needed);
+        if (!newBuf) {
+            /* Cannot register an input callback without a valid buffer. */
+            CFRelease(_activeDevice);
+            _activeDevice = NULL;
+            _connectedModelName = nil;
+            _connectedProductID = 0;
+            IOHIDDeviceClose(device, kIOHIDOptionsTypeNone);
+            [self notifyDelegate];
+            return;
+        }
+        _reportBuffer = newBuf;
+        _reportBufferSize = needed;
+    }
+
     _connectedProductID = (uint16_t)pid;
     _poster.vendorID = TABLET_VENDOR_ID;
     _poster.productID = (uint16_t)pid;
     _poster.deviceID = 1;
     _poster.hasTilt = _activeSpec.has_tilt;
-
-    size_t needed = (maxIn > 64) ? (size_t)maxIn : 64;
-    if (needed > _reportBufferSize) {
-        uint8_t *newBuf = realloc(_reportBuffer, needed);
-        if (newBuf) {
-            _reportBuffer = newBuf;
-            _reportBufferSize = needed;
-        }
-    }
 
     IOHIDDeviceScheduleWithRunLoop(_activeDevice, CFRunLoopGetMain(), kCFRunLoopCommonModes);
     IOHIDDeviceRegisterInputReportCallback(_activeDevice, _reportBuffer, (CFIndex)_reportBufferSize,
@@ -424,6 +492,10 @@ static void onDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSumm
     IOHIDManagerSetDeviceMatching(mgr, (__bridge CFDictionaryRef)match);
     IOReturn kr = IOHIDManagerOpen(mgr, kIOHIDOptionsTypeNone);
     printf("hid_manager_open: 0x%08x\n", (unsigned int)kr);
+    if (kr == kIOReturnNotPermitted) {
+        printf("note: 输入监控权限按当前调用进程判定；从终端运行 --probe 时归属终端，"
+               "不代表已安装驱动进程的授权状态。\n");
+    }
 
     CFSetRef devSet = IOHIDManagerCopyDevices(mgr);
     int matched = 0;

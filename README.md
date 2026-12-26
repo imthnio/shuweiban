@@ -12,7 +12,7 @@
 
 ## 安装与首次授权
 
-1. 从本仓库 **Releases** 下载 `数位板驱动.pkg`（实际文件 `shuweiban-1.0.0.pkg`）。
+1. 从本仓库 **Releases** 下载 `数位板驱动.pkg`（实际文件 `shuweiban-1.0.1.pkg`）。
 2. 双击安装包完成安装；驱动会自动注册为登录启动项并在菜单栏右上角显示笔形图标。
 3. **两步自动跳转授权**：受 macOS 系统安全保护（SIP）限制，安装包无法静默勾选系统隐私开关。安装完成后驱动会**自动将自身注册进权限列表并跳转到系统设置**：
    - 在自动打开的「系统设置 → 隐私与安全性 → **辅助功能**」中开启「数位板驱动」开关；
@@ -25,6 +25,7 @@
   ```bash
   "/Applications/数位板驱动.app/Contents/MacOS/TabletDriver" --probe
   ```
+  注意：输入监控权限按“当前调用进程”判定。从终端运行 `--probe` 时权限归属于终端，输出中的 `permissions`/`hid_manager_open` 不代表已安装驱动进程的授权状态（设备枚举与型号识别仍可正常查看）。
 - 完全卸载：
   ```bash
   sudo "/Applications/数位板驱动.app/Contents/Resources/uninstall.sh"

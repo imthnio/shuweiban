@@ -32,7 +32,9 @@ if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" 
         mkdir -p "$CACHES_DIR" 2>/dev/null || true
         MARKER="$CACHES_DIR/com.tablet.driver.first_install"
         : > "$MARKER" 2>/dev/null || true
-        chown "$CONSOLE_USER" "$CACHES_DIR" "$MARKER" 2>/dev/null || true
+        # Only touch the marker; never chown the user's whole Caches directory.
+        chown "$CONSOLE_USER" "$MARKER" 2>/dev/null || true
+        chmod 644 "$MARKER" 2>/dev/null || true
     fi
     if [ -n "$CONSOLE_UID" ] && [ -f "$PLIST_PATH" ]; then
         launchctl bootout "gui/$CONSOLE_UID/com.tablet.driver" 2>/dev/null || true
@@ -43,6 +45,10 @@ if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" 
             launchctl bootstrap "gui/$CONSOLE_UID" "$PLIST_PATH" 2>/dev/null || true
         fi
         launchctl kickstart "gui/$CONSOLE_UID/com.tablet.driver" 2>/dev/null || true
+        if ! launchctl print "gui/$CONSOLE_UID/com.tablet.driver" 2>/dev/null | grep -q "state = running"; then
+            sleep 1
+            launchctl kickstart -k "gui/$CONSOLE_UID/com.tablet.driver" 2>/dev/null || true
+        fi
     fi
 fi
 

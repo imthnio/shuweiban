@@ -25,6 +25,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly, nullable) NSString *connectedModelName;
 @property (nonatomic, readonly) uint16_t connectedProductID;
 @property (nonatomic, readonly) BOOL isDeviceOpen;
+@property (nonatomic, readonly) BOOL isStarted;
 @property (nonatomic, readonly) BOOL lastOpenFailedTCC;
 
 - (BOOL)start;

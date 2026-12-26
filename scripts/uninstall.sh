@@ -19,7 +19,7 @@ pkill -f "^/Applications/数位板驱动.app/Contents/MacOS/TabletDriver" 2>/dev
 rm -f "/Library/LaunchAgents/com.tablet.driver.plist"
 rm -rf "/Applications/数位板驱动.app"
 if [ -n "${CONSOLE_USER:-}" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" != "loginwindow" ]; then
-    USER_HOME=$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
+    USER_HOME=$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | sed 's/^NFSHomeDirectory: //')
     if [ -n "$USER_HOME" ] && [ -d "$USER_HOME" ]; then
         rm -f "$USER_HOME/Library/Caches/com.tablet.driver.lock"
         rm -f "$USER_HOME/Library/Caches/com.tablet.driver.first_install"

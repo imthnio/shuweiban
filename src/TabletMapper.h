@@ -64,7 +64,7 @@ typedef struct {
     bool enter_proximity;      /* Used by ACTION_PROXIMITY_ENTER/LEAVE */
 } TabletAction;
 
-#define TABLET_MAX_ACTIONS 8
+#define TABLET_MAX_ACTIONS 12
 #define TABLET_DBLCLICK_TOLERANCE_PX 15.0  /* Matches IOManager 0x402e000000000000 */
 
 typedef struct {

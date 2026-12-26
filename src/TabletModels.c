@@ -138,16 +138,11 @@ TabletSpec TabletMakeFallbackSpec(uint16_t product_id,
     memset(&spec, 0, sizeof(spec));
     spec.product_id = product_id;
     spec.model_name = (product_name && product_name[0] != '\0') ? product_name : "通用数位板";
-    if (max_input_report_size <= 12) {
-        spec.protocol = PROTO_CCT;
-        spec.has_tilt = false;
-    } else if (max_input_report_size >= 30) {
-        spec.protocol = PROTO_GD20;
-        spec.has_tilt = true;
-    } else {
-        spec.protocol = PROTO_GD16;
-        spec.has_tilt = true;
-    }
+    /* Report size alone cannot reliably separate GD16 (17-byte reports) from
+     * GD20 (15-16 byte reports), so let TabletDecodePacket auto-detect the
+     * layout from the report ID and length instead of guessing here. */
+    spec.protocol = PROTO_UNKNOWN;
+    spec.has_tilt = (max_input_report_size > 12);
     spec.max_x = (desc_max_x > 100) ? desc_max_x : 15200;
     spec.max_y = (desc_max_y > 100) ? desc_max_y : 9500;
     spec.max_pressure = (desc_max_pressure > 63) ? desc_max_pressure : 2047;
@@ -398,15 +393,17 @@ bool TabletDecodePacket(const TabletSpec *spec,
             return decode_ud(spec, report, len, out, true);
         case PROTO_UNKNOWN:
         default:
-            /* Heuristic auto-detect based on report ID & size */
-            if (rid == 0x10 && len >= 10) {
-                return decode_gd16(spec, report, len, out);
+            /* Heuristic auto-detect based on report ID & size. GD16 reports
+             * (report 0x10) are 17 bytes with tilt/height, while GD20 pen
+             * reports (0x10 or 0x02) are 15-16 bytes. */
+            if (rid == 0x10) {
+                if (len >= 17) return decode_gd16(spec, report, len, out);
+                if (len >= 15) return decode_gd20(spec, report, len, out);
+                if (len >= 10) return decode_gd16(spec, report, len, out);
             }
-            if (rid == 0x02 && len >= 8 && len <= 12) {
-                return decode_cct(spec, report, len, out);
-            }
-            if (rid == 0x02 && len >= 15) {
-                return decode_gd20(spec, report, len, out);
+            if (rid == 0x02) {
+                if (len >= 15) return decode_gd20(spec, report, len, out);
+                if (len >= 8) return decode_cct(spec, report, len, out);
             }
             return false;
     }

@@ -99,12 +99,16 @@ size_t TabletStateReset(TabletStateMachine *sm,
     size_t count = 0;
     double x = sm->last_x;
     double y = sm->last_y;
+    /* Preserve the pointer kind on release/leave events so proximity and
+     * tablet-point fields stay consistent when the eraser leaves range. */
+    bool was_eraser = sm->is_eraser;
 
     if (sm->middle_down) {
         TabletAction a;
         init_action(sm, &a, ACTION_MIDDLE_UP, x, y);
         a.click_state = 1;
         a.has_tablet_point = true;
+        a.is_eraser = was_eraser;
         push_action(out_actions, &count, max_actions, &a);
         sm->middle_down = false;
     }
@@ -113,6 +117,7 @@ size_t TabletStateReset(TabletStateMachine *sm,
         init_action(sm, &a, ACTION_RIGHT_UP, x, y);
         a.click_state = 1;
         a.has_tablet_point = true;
+        a.is_eraser = was_eraser;
         push_action(out_actions, &count, max_actions, &a);
         sm->right_down = false;
     }
@@ -121,6 +126,7 @@ size_t TabletStateReset(TabletStateMachine *sm,
         init_action(sm, &a, ACTION_LEFT_UP, x, y);
         a.click_state = 1;
         a.has_tablet_point = true;
+        a.is_eraser = was_eraser;
         push_action(out_actions, &count, max_actions, &a);
         sm->left_down = false;
     }
@@ -128,12 +134,18 @@ size_t TabletStateReset(TabletStateMachine *sm,
         TabletAction a;
         init_action(sm, &a, ACTION_PROXIMITY_LEAVE, x, y);
         a.enter_proximity = false;
+        a.is_eraser = was_eraser;
         push_action(out_actions, &count, max_actions, &a);
         sm->in_proximity = false;
     }
     sm->has_last_pos = false;
     sm->is_eraser = false;
     sm->click_state = 1;
+    /* A reset ends the click sequence; otherwise the next tap after unplug,
+     * sleep or pen-flip could be misclassified as a double click. */
+    sm->first_down_time_sec = 0.0;
+    sm->first_down_x = 0.0;
+    sm->first_down_y = 0.0;
     return count;
 }
 

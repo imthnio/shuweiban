@@ -12,6 +12,17 @@ if [ -n "$CONSOLE_UID" ]; then
     launchctl bootout "gui/$CONSOLE_UID/com.tablet.driver" 2>/dev/null || true
 fi
 pkill -f "^/Applications/数位板驱动.app/Contents/MacOS/TabletDriver" 2>/dev/null || true
+# Wait for the old instance to exit and release the single-instance lock /
+# restore mouse mode. Without this wait an upgrade can race: the freshly
+# bootstrapped agent fails to take the lock and exits, leaving no driver.
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    pgrep -f "^/Applications/数位板驱动.app/Contents/MacOS/TabletDriver" >/dev/null 2>&1 || break
+    sleep 0.25
+done
+if pgrep -f "^/Applications/数位板驱动.app/Contents/MacOS/TabletDriver" >/dev/null 2>&1; then
+    pkill -9 -f "^/Applications/数位板驱动.app/Contents/MacOS/TabletDriver" 2>/dev/null || true
+    sleep 0.3
+fi
 
 # Detect, disable, and stop conflicting legacy tablet background services so
 # they do not contend for the same USB HID interface or emit duplicate events.

@@ -5,6 +5,19 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_PKG="${1:-$ROOT_DIR/build/数位板驱动.pkg}"
 APP="$ROOT_DIR/pkg/payload/Applications/数位板驱动.app"
 
+VERSION="$(sed -n 's/^#define APP_VERSION "\([^"]*\)".*/\1/p' "$ROOT_DIR/src/AppMain.m" | head -1)"
+if [ -z "$VERSION" ]; then
+  echo "Error: failed to read APP_VERSION from src/AppMain.m" >&2
+  exit 1
+fi
+PLIST_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ROOT_DIR/pkg/Info.plist")"
+DIST_VERSION="$(sed -n 's/.*pkg-ref id="com.tablet.driver" version="\([^"]*\)".*/\1/p' "$ROOT_DIR/pkg/Distribution.xml" | head -1)"
+if [ "$VERSION" != "$PLIST_VERSION" ] || [ "$VERSION" != "$DIST_VERSION" ]; then
+  echo "Error: version mismatch: AppMain=$VERSION Info.plist=$PLIST_VERSION Distribution.xml=$DIST_VERSION" >&2
+  exit 1
+fi
+echo "=== Version: $VERSION ==="
+
 mkdir -p "$ROOT_DIR/build" "$ROOT_DIR/pkg/payload/Applications"
 
 echo "=== Generating AppIcon.icns ==="
@@ -51,7 +64,7 @@ COPYFILE_DISABLE=1 pkgbuild \
   --component-plist "$ROOT_DIR/pkg/component.plist" \
   --scripts "$ROOT_DIR/pkg/scripts" \
   --identifier "com.tablet.driver" \
-  --version "1.0.0" \
+  --version "$VERSION" \
   --install-location "/" \
   --ownership recommended \
   "$ROOT_DIR/build/component.pkg"
@@ -63,3 +76,4 @@ COPYFILE_DISABLE=1 productbuild \
   "$OUT_PKG"
 
 echo "Built: $OUT_PKG"
+shasum -a 256 "$OUT_PKG"
