@@ -39,7 +39,7 @@ clang -arch arm64 -arch x86_64 -O2 -Wall -Wextra -Werror -fobjc-arc -mmacosx-ver
   "$ROOT_DIR/src/EventPoster.m" \
   "$ROOT_DIR/src/HIDManager.m" \
   "$ROOT_DIR/src/AppMain.m" \
-  -framework Cocoa -framework IOKit -framework CoreGraphics -framework ApplicationServices \
+  -framework Cocoa -framework IOKit -framework CoreGraphics -framework ApplicationServices -framework ServiceManagement \
   -o "$ROOT_DIR/build/shuweiban"
 
 echo "=== Assembling & Signing App Bundle ==="
@@ -52,7 +52,6 @@ cp "$ROOT_DIR/scripts/uninstall.sh" "$APP/Contents/Resources/uninstall.sh"
 chmod 755 "$APP/Contents/MacOS/shuweiban" "$APP/Contents/Resources/uninstall.sh"
 chmod 644 "$APP/Contents/Info.plist" "$APP/Contents/Resources/AppIcon.icns"
 chmod 755 "$ROOT_DIR/pkg/scripts/preinstall" "$ROOT_DIR/pkg/scripts/postinstall"
-chmod 644 "$ROOT_DIR/pkg/payload/Library/LaunchAgents/com.tablet.driver.plist"
 
 # Ad-hoc signing normally yields a cdhash-based designated requirement, so every
 # rebuild changes the App's identity and macOS silently invalidates the existing

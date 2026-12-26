@@ -1,5 +1,6 @@
 #import <Cocoa/Cocoa.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <ServiceManagement/ServiceManagement.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <signal.h>
@@ -9,7 +10,7 @@
 #import "EventPoster.h"
 #import "HIDManager.h"
 
-#define APP_VERSION "1.0.5"
+#define APP_VERSION "1.0.6"
 #define PREF_KEY_MAP_MODE @"MapMode"
 #define PREF_KEY_DISPLAY_ID @"TargetDisplayID"
 #define REOPEN_NOTIFICATION @"com.tablet.driver.reopen"
@@ -113,6 +114,13 @@ static NSImage *createMenuBarIcon(void) {
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     (void)notification;
 
+    /* Register the app itself as a login item (System Settings > Login Items >
+     * Open at Login). A legacy LaunchAgent under /Library/LaunchAgents is shown
+     * in "Allow in the Background" with a generic exec icon; a main-app login
+     * item keeps the app bundle icon (the tablet logo) in System Settings and
+     * launches the app at login without a Dock icon (LSUIElement). */
+    [self ensureLoginItemRegistered];
+
     /* Prevent macOS App Nap from throttling HID event processing. */
     _activityToken = [[NSProcessInfo processInfo]
         beginActivityWithOptions:(NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical)
@@ -203,6 +211,24 @@ static NSImage *createMenuBarIcon(void) {
         [self promptMissingPermissionsOnce];
     }
     [self updateTCCPolling];
+}
+
+- (void)ensureLoginItemRegistered {
+    if (@available(macOS 13.0, *)) {
+        /* Only register the installed copy; running the app from a build
+         * directory or Downloads must not create a login item for that path. */
+        NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
+        if (![bundlePath hasPrefix:@"/Applications/"]) return;
+
+        SMAppService *service = [SMAppService mainAppService];
+        SMAppServiceStatus status = service.status;
+        if (status == SMAppServiceStatusNotRegistered || status == SMAppServiceStatusNotFound) {
+            NSError *error = nil;
+            if (![service registerAndReturnError:&error]) {
+                NSLog(@"shuweiban: failed to register login item: %@", error);
+            }
+        }
+    }
 }
 
 - (void)setupSignalHandlers {

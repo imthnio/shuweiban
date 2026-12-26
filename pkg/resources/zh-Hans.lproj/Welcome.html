@@ -13,7 +13,7 @@
   <p>shuweiban 是一个精简版 macOS 原生数位板驱动，仅保留笔输入、压感、按键、倾斜与屏幕映射所需的核心功能，无多余后台组件。</p>
   <ul>
     <li>安装位置：<code>/Applications/shuweiban.app</code></li>
-    <li>后台启动项：<code>/Library/LaunchAgents/com.tablet.driver.plist</code></li>
+    <li>登录启动项：由应用自身注册的登录项，可在「系统设置 → 通用 → 登录项 → 登录时打开」中看到带数位板图标的 shuweiban（不再安装 <code>/Library/LaunchAgents</code> 下的后台代理）</li>
     <li>支持热插拔、睡眠唤醒自动重连、多显示器映射与保持比例模式</li>
   </ul>
   <p>若系统中正在运行旧版冲突的数位板后台服务，安装过程中会自动将其停止并禁用，避免抢占设备。</p>

@@ -13,6 +13,11 @@ DRIVER_PROC_PATTERN='^/Applications/(shuweiban|数位板驱动)\.app/Contents/Ma
 if [ -n "$CONSOLE_UID" ]; then
     launchctl bootout "gui/$CONSOLE_UID/com.tablet.driver" 2>/dev/null || true
 fi
+# v1.0.6+ no longer ships a legacy LaunchAgent under /Library/LaunchAgents
+# (System Settings showed it with a generic exec icon). The app is now a
+# regular login item; remove the old plist so no stale "Allow in Background"
+# entry remains after the upgrade.
+rm -f "/Library/LaunchAgents/com.tablet.driver.plist" 2>/dev/null || true
 pkill -f "$DRIVER_PROC_PATTERN" 2>/dev/null || true
 # Wait for the old instance to exit and release the single-instance lock /
 # restore mouse mode. Without this wait an upgrade can race: the freshly

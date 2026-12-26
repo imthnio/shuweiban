@@ -36,18 +36,20 @@ if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" 
         chown "$CONSOLE_USER" "$MARKER" 2>/dev/null || true
         chmod 644 "$MARKER" 2>/dev/null || true
     fi
-    if [ -n "$CONSOLE_UID" ] && [ -f "$PLIST_PATH" ]; then
+    if [ -n "$CONSOLE_UID" ]; then
+        # Clean up the legacy LaunchAgent from v1.0.5 and earlier.
         launchctl bootout "gui/$CONSOLE_UID/com.tablet.driver" 2>/dev/null || true
-        launchctl enable "gui/$CONSOLE_UID/com.tablet.driver" 2>/dev/null || true
-        if ! launchctl bootstrap "gui/$CONSOLE_UID" "$PLIST_PATH" 2>/dev/null; then
-            # Fallback retry once in case bootout teardown is still completing
+        rm -f "$PLIST_PATH" 2>/dev/null || true
+        # Launch the installed app inside the console user's GUI session. On
+        # startup it registers itself as a login item (SMAppService.mainApp),
+        # which appears in System Settings > Login Items with the tablet icon.
+        if [ -d "$APP_PATH" ]; then
+            launchctl asuser "$CONSOLE_UID" /usr/bin/open -a "$APP_PATH" 2>/dev/null || true
             sleep 1
-            launchctl bootstrap "gui/$CONSOLE_UID" "$PLIST_PATH" 2>/dev/null || true
-        fi
-        launchctl kickstart "gui/$CONSOLE_UID/com.tablet.driver" 2>/dev/null || true
-        if ! launchctl print "gui/$CONSOLE_UID/com.tablet.driver" 2>/dev/null | grep -q "state = running"; then
-            sleep 1
-            launchctl kickstart -k "gui/$CONSOLE_UID/com.tablet.driver" 2>/dev/null || true
+            if ! pgrep -f "^/Applications/shuweiban.app/Contents/MacOS/shuweiban" >/dev/null 2>&1; then
+                launchctl asuser "$CONSOLE_UID" "$APP_PATH/Contents/MacOS/shuweiban" >/dev/null 2>&1 &
+                sleep 1
+            fi
         fi
     fi
 fi
