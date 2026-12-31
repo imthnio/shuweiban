@@ -125,8 +125,10 @@ static CGEventFlags currentKeyboardModifiers(void) {
     CGEventSetIntegerValueField(event, kCGTabletEventPointZ, 0);
     CGEventSetIntegerValueField(event, kCGTabletEventPointButtons, action->buttons_mask);
     CGEventSetDoubleValueField(event, kCGTabletEventPointPressure, action->pressure);
-    CGEventSetIntegerValueField(event, kCGTabletEventTiltX, action->tilt_x);
-    CGEventSetIntegerValueField(event, kCGTabletEventTiltY, action->tilt_y);
+    CGEventSetDoubleValueField(event, kCGTabletEventTiltX,
+                               _hasTilt ? fmax(-1.0, fmin(1.0, action->tilt_x / 64.0)) : 0.0);
+    CGEventSetDoubleValueField(event, kCGTabletEventTiltY,
+                               _hasTilt ? fmax(-1.0, fmin(1.0, action->tilt_y / 64.0)) : 0.0);
     CGEventSetIntegerValueField(event, kCGTabletEventRotation, 0);
     CGEventSetIntegerValueField(event, kCGTabletEventTangentialPressure, 0);
     CGEventSetIntegerValueField(event, kCGTabletEventDeviceID, _deviceID);

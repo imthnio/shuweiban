@@ -178,10 +178,7 @@ static bool decode_cct(const TabletSpec *spec, const uint8_t *r, size_t len, Tab
     uint32_t y = (uint32_t)r[4] | ((uint32_t)r[5] << 8);
     uint32_t p = (uint32_t)r[6] | ((uint32_t)r[7] << 8);
 
-    /* Legacy 1024-level Bamboo-era tablets report pressure doubled in packet. */
-    if (spec && spec->max_pressure <= 1023 && p > spec->max_pressure) {
-        p >>= 1;
-    }
+    /* A single over-range sample must not change the pressure scale. */
     if (spec && spec->max_pressure > 0 && p > spec->max_pressure) {
         p = spec->max_pressure;
     }
@@ -226,10 +223,7 @@ static bool decode_gd16(const TabletSpec *spec, const uint8_t *r, size_t len, Ta
     uint32_t p = (uint32_t)r[8] | ((uint32_t)r[9] << 8);
 
     if (spec && spec->max_pressure > 0 && p > spec->max_pressure) {
-        /* 8K-reporting hardware on 4K/2K models may need downshift; clamp safely. */
-        if (spec->max_pressure <= 2047 && p >= 2048) p >>= 2;
-        else if (spec->max_pressure <= 4095 && p >= 4096) p >>= 1;
-        if (p > spec->max_pressure) p = spec->max_pressure;
+        p = spec->max_pressure;
     }
 
     out->raw_x = x;
@@ -238,7 +232,7 @@ static bool decode_gd16(const TabletSpec *spec, const uint8_t *r, size_t len, Ta
     out->tip_down = ((status & 0x01) != 0) || (p > 0);
     out->button_lower = (status & 0x02) != 0;
     out->button_upper = (status & 0x04) != 0;
-    out->is_eraser = (status & 0x08) != 0;
+    out->is_eraser = (status & 0x10) != 0;
     if (len >= 12 && (!spec || spec->has_tilt)) {
         out->tilt_x = (int8_t)r[10];
         out->tilt_y = (int8_t)r[11];
@@ -326,7 +320,9 @@ static bool decode_ud(const TabletSpec *spec, const uint8_t *r, size_t len, Tabl
         }
         x = (uint32_t)p[3] | ((uint32_t)p[4] << 8);
         y = (uint32_t)p[5] | ((uint32_t)p[6] << 8);
-        uint32_t hi = (uint32_t)(flags & ((spec && spec->max_pressure > 1023) ? 0x07 : 0x03));
+        uint8_t pressure_mask = (spec && spec->max_pressure > 1023) ? 0x07 : 0x03;
+        uint32_t hi = flags & pressure_mask;
+        flags &= ~pressure_mask;
         press = (hi << 8) | (uint32_t)p[1];
         out->button_lower = (flags & 0x02) != 0;
         out->button_upper = (flags & 0x04) != 0;
@@ -346,9 +342,8 @@ static bool decode_ud(const TabletSpec *spec, const uint8_t *r, size_t len, Tabl
         x = ((uint32_t)p[2] << 8) | (uint32_t)p[3];
         y = ((uint32_t)p[4] << 8) | (uint32_t)p[5];
         press = (((uint32_t)(flags & 0x0F)) << 8) | (uint32_t)p[1];
-        out->button_lower = (flags & 0x02) != 0;
-        out->button_upper = (flags & 0x04) != 0;
-        out->is_eraser = (flags & 0x08) != 0;
+        /* All four low bits belong to pressure. No independent tool or
+         * button bits are known for this packed format. */
     }
 
     if (spec && spec->max_pressure > 0 && press > spec->max_pressure) {
@@ -388,6 +383,9 @@ bool TabletDecodePacket(const TabletSpec *spec,
         case PROTO_GD20:
             return decode_gd20(spec, report, len, out);
         case PROTO_UD:
+            /* DTC-133 also emits the 24-bit 0x10 pen layout. */
+            if (spec->product_id == 0x03A6 && rid == 0x10)
+                return decode_gd16(spec, report, len, out);
             return decode_ud(spec, report, len, out, false);
         case PROTO_UD_LE:
             return decode_ud(spec, report, len, out, true);

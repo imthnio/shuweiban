@@ -301,7 +301,71 @@ static void test_reset_state(void) {
     g_tests_run++;
 }
 
+static void test_pressure_and_tools(void) {
+    TabletPacket p;
+    for (size_t i = 0; i < TabletSpecCount(); ++i) {
+        const TabletSpec *s = TabletSpecAt(i);
+        if (s->protocol != PROTO_CCT && s->protocol != PROTO_GD16) continue;
+        bool cct = s->protocol == PROTO_CCT;
+        uint8_t r[17] = { cct ? 2 : 0x10, 0xe0 };
+        size_t offset = cct ? 6 : 8;
+        uint32_t prev = 0;
+        for (unsigned v = 0; v <= s->max_pressure + 2; ++v) {
+            r[offset] = v;
+            r[offset + 1] = v >> 8;
+            assert(TabletDecodePacket(s, r, sizeof r, &p));
+            assert(p.raw_pressure >= prev && p.raw_pressure <= s->max_pressure);
+            prev = p.raw_pressure;
+        }
+    }
+    uint8_t pen[17] = { 0x10, 0x70, 0x58, 0x02, 0, 1, 1, 0, 0x80, 1 };
+    assert(TabletDecodePacket(TabletFindSpec(0x0357), pen, sizeof pen, &p) && p.is_eraser);
+    pen[1] = 0x60;
+    assert(TabletDecodePacket(TabletFindSpec(0x03A6), pen, sizeof pen, &p));
+    assert(p.raw_x == 600 && p.raw_y == 257 && p.raw_pressure == 384);
+    /* Pressure high bits alone must never engage side buttons or flip tools. */
+    uint8_t ud[] = { 2, 0x2f, 0xff, 1, 2, 3, 4, 0, 0, 0, 0 };
+    assert(TabletDecodePacket(TabletFindSpec(0x03A6), ud, sizeof ud, &p));
+    assert(p.raw_pressure == 4095 && !p.button_lower && !p.button_upper && !p.is_eraser);
+    uint8_t le[] = { 2, 0, 0xff, 0x27, 1, 2, 3, 4, 0, 0 };
+    assert(TabletDecodePacket(TabletFindSpec(0x0382), le, sizeof le, &p));
+    assert(p.raw_pressure == 2047 && !p.button_lower && !p.button_upper);
+    g_tests_run++;
+}
+
+static void test_button_pairing(void) {
+    TabletStateMachine sm;
+    TabletStateInit(&sm, 0.5);
+    const TabletSpec *s = TabletFindSpec(0x037A);
+    TabletPacket p = { .valid=true, .in_proximity=true, .tip_down=true,
+        .raw_x=7000, .raw_y=3200, .raw_pressure=500 };
+    TabletRect d = { 0, 0, 1920, 1080 };
+    TabletAction a[TABLET_MAX_ACTIONS];
+    assert(TabletStateProcess(&sm, s, &p, d, 0, 1, a, TABLET_MAX_ACTIONS) == 2);
+    int left = a[1].event_number;
+    p.raw_x += 2000;
+    assert(TabletStateProcess(&sm, s, &p, d, 0, 1.01, a, TABLET_MAX_ACTIONS) == 1);
+    assert(a[0].type == ACTION_LEFT_DRAG && a[0].event_number == left);
+    p.raw_x -= 2000;
+    p.tip_down = false;
+    TabletStateProcess(&sm, s, &p, d, 0, 1.02, a, TABLET_MAX_ACTIONS);
+    assert(a[0].type == ACTION_LEFT_UP && a[0].event_number == left);
+    p.tip_down = p.button_lower = p.button_upper = true;
+    assert(TabletStateProcess(&sm, s, &p, d, 0, 1.1, a, TABLET_MAX_ACTIONS) == 3);
+    assert(a[0].click_state == 1 && a[0].event_number != left);
+    int ids[] = {a[0].event_number, a[1].event_number, a[2].event_number};
+    assert(ids[0] != ids[1] && ids[1] != ids[2]);
+    assert(TabletStateReset(&sm, a, TABLET_MAX_ACTIONS) == 4);
+    for (int i = 0; i < 3; ++i) {
+        assert(a[i].event_number == ids[2-i]);
+        assert(a[i].raw_x == 7000 && a[i].raw_y == 3200 && a[i].pressure == 0);
+    }
+    g_tests_run++;
+}
+
 int main(void) {
+    test_pressure_and_tools();
+    test_button_pairing();
     test_ctl472_packets();
     test_gd16_gd20_ud_packets();
     test_coordinate_mapping();

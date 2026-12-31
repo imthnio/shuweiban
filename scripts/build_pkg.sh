@@ -31,6 +31,14 @@ clang -O2 -Wall -Wextra -Werror -I"$ROOT_DIR/src" \
   -lm -o "$ROOT_DIR/build/run_tests"
 "$ROOT_DIR/build/run_tests"
 
+echo "=== Testing Quartz Events (offline) ==="
+clang -O2 -Wall -Wextra -Werror -fobjc-arc -I"$ROOT_DIR/src" \
+  -DCGEventPost=captureTabletEvent \
+  "$ROOT_DIR/src/EventPoster.m" "$ROOT_DIR/tests/event_tests.m" \
+  -framework Cocoa -framework IOKit -framework ApplicationServices \
+  -o "$ROOT_DIR/build/event_tests"
+"$ROOT_DIR/build/event_tests"
+
 echo "=== Compiling Universal Binary (arm64 + x86_64) ==="
 clang -arch arm64 -arch x86_64 -O2 -Wall -Wextra -Werror -fobjc-arc -mmacosx-version-min=13.0 \
   -I"$ROOT_DIR/src" \

@@ -81,6 +81,8 @@ typedef struct {
     double first_down_time_sec;
     uint32_t click_state;
     int32_t event_number;
+    int32_t left_number, right_number, middle_number;
+    int32_t last_raw_x, last_raw_y;
     double double_click_interval_sec;
 } TabletStateMachine;
 

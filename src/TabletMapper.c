@@ -79,9 +79,30 @@ static void init_action(TabletStateMachine *sm, TabletAction *a, TabletActionTyp
         a->dx = x - sm->last_x;
         a->dy = y - sm->last_y;
     }
-    sm->event_number++;
-    if (sm->event_number <= 0) sm->event_number = 1;
-    a->event_number = sm->event_number;
+    a->raw_x = sm->last_raw_x;
+    a->raw_y = sm->last_raw_y;
+    /* Quartz pairs each mouse-up with its own mouse-down, even when
+     * multiple pen buttons are held and released in a different order. */
+    int32_t *number = NULL;
+    switch (type) {
+        case ACTION_LEFT_DOWN: case ACTION_LEFT_DRAG: case ACTION_LEFT_UP:
+            number = &sm->left_number;
+            break;
+        case ACTION_RIGHT_DOWN: case ACTION_RIGHT_DRAG: case ACTION_RIGHT_UP:
+            number = &sm->right_number;
+            break;
+        case ACTION_MIDDLE_DOWN: case ACTION_MIDDLE_DRAG: case ACTION_MIDDLE_UP:
+            number = &sm->middle_number;
+            break;
+        default: break;
+    }
+    if (number) {
+        if (type == ACTION_LEFT_DOWN || type == ACTION_RIGHT_DOWN || type == ACTION_MIDDLE_DOWN) {
+            sm->event_number = sm->event_number == INT32_MAX ? 1 : sm->event_number + 1;
+            *number = sm->event_number;
+        }
+        a->event_number = *number;
+    }
     a->click_state = 1;
     a->pointer_type = sm->is_eraser ? 3 : 1;
 }
@@ -124,7 +145,7 @@ size_t TabletStateReset(TabletStateMachine *sm,
     if (sm->left_down) {
         TabletAction a;
         init_action(sm, &a, ACTION_LEFT_UP, x, y);
-        a.click_state = 1;
+        a.click_state = sm->click_state;
         a.has_tablet_point = true;
         a.is_eraser = was_eraser;
         push_action(out_actions, &count, max_actions, &a);
@@ -213,6 +234,12 @@ size_t TabletStateProcess(TabletStateMachine *sm,
     (act).pointer_type = pkt->is_eraser ? 3 : 1; \
     (act).has_tablet_point = true; \
 } while (0)
+
+    /* A stroke that returns to its origin is still a drag, not a tap. */
+    if (sm->left_down && sm->first_down_time_sec > 0 &&
+        calc_dist(pt.x, pt.y, sm->first_down_x, sm->first_down_y) > TABLET_DBLCLICK_TOLERANCE_PX) {
+        sm->first_down_time_sec = 0;
+    }
 
     /* Handle button releases first so transitions never overlap awkwardly. */
     bool state_changed = false;
@@ -308,6 +335,8 @@ size_t TabletStateProcess(TabletStateMachine *sm,
 
 #undef FILL_TABLET_FIELDS
 
+    sm->last_raw_x = (int32_t)pkt->raw_x;
+    sm->last_raw_y = (int32_t)pkt->raw_y;
     sm->last_x = pt.x;
     sm->last_y = pt.y;
     sm->has_last_pos = true;
