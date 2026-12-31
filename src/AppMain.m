@@ -10,7 +10,7 @@
 #import "EventPoster.h"
 #import "HIDManager.h"
 
-#define APP_VERSION "1.0.6"
+#define APP_VERSION "1.0.7"
 #define PREF_KEY_MAP_MODE @"MapMode"
 #define PREF_KEY_DISPLAY_ID @"TargetDisplayID"
 #define REOPEN_NOTIFICATION @"com.tablet.driver.reopen"
