@@ -363,7 +363,32 @@ static void test_button_pairing(void) {
     g_tests_run++;
 }
 
+static void test_movink_reports(void) {
+    const TabletSpec *s = TabletFindSpec(0x03F0);
+    TabletPacket p;
+    uint8_t extended[20] = {0x1e, 1, 0x63, 0x80, 0x12, 0, 0x40, 0x10, 0,
+                            0x20, 0x03, 0xe2, 0xff, 30, 0, 0, 0, 0, 0, 7};
+    for (size_t i = 0; i < sizeof extended; i++)
+        assert(!TabletDecodePacket(s, extended, i, &p));
+    assert(TabletDecodePacket(s, extended, sizeof extended, &p));
+    assert(p.in_proximity && p.tip_down && p.is_eraser && p.button_lower && !p.button_upper);
+    assert(p.raw_x == 0x1280 && p.raw_y == 0x1040 && p.raw_pressure == 800);
+    assert(p.tilt_x == -30 && p.tilt_y == 30 && p.height == 7);
+    uint8_t compact[14] = {0x1f, 1, 0x44, 1, 2, 3, 4, 0, 0, 10, 0, 20, 0, 4};
+    for (size_t i = 0; i < sizeof compact; i++)
+        assert(!TabletDecodePacket(s, compact, i, &p));
+    assert(TabletDecodePacket(s, compact, sizeof compact, &p));
+    assert(p.in_proximity && !p.tip_down && !p.is_eraser && p.button_upper);
+    assert(p.raw_x == 513 && p.raw_y == 1027 && p.height == 4);
+    compact[2] = 0;
+    assert(TabletDecodePacket(s, compact, sizeof compact, &p) && !p.in_proximity);
+    compact[1] = 2;
+    assert(!TabletDecodePacket(s, compact, sizeof compact, &p));
+    g_tests_run++;
+}
+
 int main(void) {
+    test_movink_reports();
     test_pressure_and_tools();
     test_button_pairing();
     test_ctl472_packets();

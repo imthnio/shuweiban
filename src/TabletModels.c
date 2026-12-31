@@ -245,34 +245,35 @@ static bool decode_gd16(const TabletSpec *spec, const uint8_t *r, size_t len, Ta
 }
 
 static bool decode_gd20(const TabletSpec *spec, const uint8_t *r, size_t len, TabletPacket *out) {
-    /* Accept report ID 0x10 or 0x02 for pen packets with >= 15 bytes. */
-    if (r[0] != 0x10 && r[0] != 0x02) return false;
-    if (len < 15) return false;
+    /* Movink 13 uses a separate pen status byte and has both compact
+     * and extended coordinate layouts. Other GD20 reports keep byte 1. */
+    bool movink = spec && spec->product_id == 0x03F0 && (r[0] == 0x1e || r[0] == 0x1f);
+    bool compact = movink && r[0] == 0x1f;
+    if (movink) {
+        if (compact ? (len < 14 || r[1] != 1) : len < 20) return false;
+    } else if ((r[0] != 0x10 && r[0] != 0x02) || len < 15) {
+        return false;
+    }
 
-    uint8_t status = r[1];
+    uint8_t status = r[movink ? 2 : 1];
     out->valid = true;
-    out->in_proximity = ((status & 0x60) == 0x60);
-    out->out_of_bounds = false;
+    out->in_proximity = movink ? (status & 0x40) != 0 : (status & 0x60) == 0x60;
+    if (!out->in_proximity) return true;
 
-    if (!out->in_proximity) {
-        out->tip_down = false;
-        out->button_lower = false;
-        out->button_upper = false;
-        out->is_eraser = false;
-        out->raw_pressure = 0;
-        return true;
+    unsigned width = compact ? 2 : 3;
+    const uint8_t *xy = r + 3;
+    uint32_t x = xy[0] | ((uint32_t)xy[1] << 8);
+    uint32_t y = xy[width] | ((uint32_t)xy[width + 1] << 8);
+    if (!compact) {
+        x |= (uint32_t)xy[2] << 16;
+        y |= (uint32_t)xy[5] << 16;
     }
+    const uint8_t *pen = xy + 2 * width;
+    uint32_t p = pen[0] | ((uint32_t)pen[1] << 8);
+    if (spec && spec->max_pressure && p > spec->max_pressure) p = spec->max_pressure;
 
-    uint32_t x = (uint32_t)r[3] | ((uint32_t)r[4] << 8) | ((uint32_t)r[5] << 16);
-    uint32_t y = (uint32_t)r[6] | ((uint32_t)r[7] << 8) | ((uint32_t)r[8] << 16);
-    uint32_t p = (uint32_t)r[9] | ((uint32_t)r[10] << 8);
-
-    if (spec && spec->max_pressure > 0 && p > spec->max_pressure) {
-        p = spec->max_pressure;
-    }
-
-    int16_t raw_tx = (int16_t)((uint16_t)r[11] | ((uint16_t)r[12] << 8));
-    int16_t raw_ty = (int16_t)((uint16_t)r[13] | ((uint16_t)r[14] << 8));
+    int16_t raw_tx = compact ? (int8_t)pen[2] : (int16_t)(pen[2] | (pen[3] << 8));
+    int16_t raw_ty = compact ? (int8_t)pen[4] : (int16_t)(pen[4] | (pen[5] << 8));
     /* Normalize high-resolution tilt into standard -64..64 range when needed. */
     if (raw_tx > 64 || raw_tx < -64) raw_tx = (int16_t)(raw_tx / 100);
     if (raw_ty > 64 || raw_ty < -64) raw_ty = (int16_t)(raw_ty / 100);
@@ -287,10 +288,10 @@ static bool decode_gd20(const TabletSpec *spec, const uint8_t *r, size_t len, Ta
     out->tip_down = ((status & 0x01) != 0) || (p > 0);
     out->button_lower = (status & 0x02) != 0;
     out->button_upper = (status & 0x04) != 0;
-    out->is_eraser = (status & 0x08) != 0;
+    out->is_eraser = (status & (movink ? 0x20 : 0x08)) != 0;
     out->tilt_x = raw_tx;
     out->tilt_y = raw_ty;
-    out->height = (len >= 16) ? r[15] : 0;
+    out->height = movink ? r[compact ? 13 : 19] : (len >= 16 ? r[15] : 0);
     return true;
 }
 
