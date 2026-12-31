@@ -20,6 +20,7 @@ echo "=== Version: $VERSION ==="
 
 mkdir -p "$ROOT_DIR/build" "$ROOT_DIR/pkg/payload/Applications"
 
+bash "$ROOT_DIR/tests/check_installer.sh"
 echo "=== Generating AppIcon.icns ==="
 swift "$ROOT_DIR/scripts/make_icon.swift" "$ROOT_DIR/build/AppIcon.icns"
 
@@ -38,6 +39,14 @@ clang -O2 -Wall -Wextra -Werror -fobjc-arc -I"$ROOT_DIR/src" \
   -framework Cocoa -framework IOKit -framework ApplicationServices \
   -o "$ROOT_DIR/build/event_tests"
 "$ROOT_DIR/build/event_tests"
+
+echo "=== Testing Permission Transitions (offline) ==="
+clang -O2 -Wall -Wextra -Werror -fobjc-arc -I"$ROOT_DIR/src" \
+  "$ROOT_DIR/src/TabletModels.c" "$ROOT_DIR/src/TabletMapper.c" \
+  "$ROOT_DIR/src/EventPoster.m" "$ROOT_DIR/src/HIDManager.m" "$ROOT_DIR/tests/permission_tests.m" \
+  -framework Cocoa -framework IOKit -framework ApplicationServices -framework ServiceManagement \
+  -o "$ROOT_DIR/build/permission_tests"
+"$ROOT_DIR/build/permission_tests"
 
 echo "=== Compiling Universal Binary (arm64 + x86_64) ==="
 clang -arch arm64 -arch x86_64 -O2 -Wall -Wextra -Werror -fobjc-arc -mmacosx-version-min=13.0 \

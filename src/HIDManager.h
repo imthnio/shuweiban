@@ -27,6 +27,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) BOOL isDeviceOpen;
 @property (nonatomic, readonly) BOOL isStarted;
 @property (nonatomic, readonly) BOOL lastOpenFailedTCC;
+@property (nonatomic, readonly) BOOL initializationFailed;
 
 - (BOOL)start;
 - (void)stopAndRestoreMouseMode:(BOOL)restoreMouseMode;

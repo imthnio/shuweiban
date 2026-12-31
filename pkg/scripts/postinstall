@@ -1,57 +1,19 @@
 #!/bin/bash
-set -u
+set -euo pipefail
 
 APP_PATH="/Applications/shuweiban.app"
-PLIST_PATH="/Library/LaunchAgents/com.tablet.driver.plist"
-
-if [ -d "$APP_PATH" ]; then
-    chown -R root:admin "$APP_PATH" 2>/dev/null || true
-    chmod -R u+rwX,go+rX,go-w "$APP_PATH" 2>/dev/null || true
-    chmod 755 "$APP_PATH/Contents/MacOS/shuweiban" 2>/dev/null || true
-    if [ -f "$APP_PATH/Contents/Resources/uninstall.sh" ]; then
-        chmod 755 "$APP_PATH/Contents/Resources/uninstall.sh" 2>/dev/null || true
-    fi
-    xattr -dr com.apple.quarantine "$APP_PATH" 2>/dev/null || true
+if [ ! -x "$APP_PATH/Contents/MacOS/shuweiban" ]; then
+    echo "未找到已安装的 shuweiban 可执行文件。" >&2
+    exit 1
 fi
 
-if [ -f "$PLIST_PATH" ]; then
-    chown root:wheel "$PLIST_PATH" 2>/dev/null || true
-    chmod 644 "$PLIST_PATH" 2>/dev/null || true
-    xattr -d com.apple.quarantine "$PLIST_PATH" 2>/dev/null || true
-fi
-
-CONSOLE_USER=$(stat -f '%Su' /dev/console 2>/dev/null || true)
-if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" != "loginwindow" ]; then
-    CONSOLE_UID=$(id -u "$CONSOLE_USER" 2>/dev/null || true)
-    USER_HOME=$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | sed 's/^NFSHomeDirectory: //')
-    if [ -z "$USER_HOME" ] || [ ! -d "$USER_HOME" ]; then
-        USER_HOME="/Users/$CONSOLE_USER"
-    fi
-    if [ -d "$USER_HOME" ]; then
-        CACHES_DIR="$USER_HOME/Library/Caches"
-        mkdir -p "$CACHES_DIR" 2>/dev/null || true
-        MARKER="$CACHES_DIR/com.tablet.driver.first_install"
-        : > "$MARKER" 2>/dev/null || true
-        # Only touch the marker; never chown the user's whole Caches directory.
-        chown "$CONSOLE_USER" "$MARKER" 2>/dev/null || true
-        chmod 644 "$MARKER" 2>/dev/null || true
-    fi
-    if [ -n "$CONSOLE_UID" ]; then
-        # Clean up the legacy LaunchAgent from v1.0.5 and earlier.
-        launchctl bootout "gui/$CONSOLE_UID/com.tablet.driver" 2>/dev/null || true
-        rm -f "$PLIST_PATH" 2>/dev/null || true
-        # Launch the installed app inside the console user's GUI session. On
-        # startup it registers itself as a login item (SMAppService.mainApp),
-        # which appears in System Settings > Login Items with the tablet icon.
-        if [ -d "$APP_PATH" ]; then
-            launchctl asuser "$CONSOLE_UID" /usr/bin/open -a "$APP_PATH" 2>/dev/null || true
-            sleep 1
-            if ! pgrep -f "^/Applications/shuweiban.app/Contents/MacOS/shuweiban" >/dev/null 2>&1; then
-                launchctl asuser "$CONSOLE_UID" "$APP_PATH/Contents/MacOS/shuweiban" >/dev/null 2>&1 &
-                sleep 1
-            fi
-        fi
+# launchctl selects the GUI session. sudo also drops the installer UID.
+# Pass the first-run flag directly instead of writing into a user's Caches as root.
+CONSOLE_UID=$(stat -f '%u' /dev/console)
+if [[ "$CONSOLE_UID" =~ ^[0-9]+$ ]] && [ "$CONSOLE_UID" -ge 501 ]; then
+    if ! launchctl asuser "$CONSOLE_UID" /usr/bin/sudo -n -H -u "#$CONSOLE_UID" \
+        /usr/bin/open "$APP_PATH" --args --post-install; then
+        echo "自动启动失败，请从应用程序中打开 shuweiban。" >&2
     fi
 fi
-
 exit 0

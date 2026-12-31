@@ -50,7 +50,7 @@ static BOOL deviceHasPenUsage(IOHIDDeviceRef device) {
                 return YES;
             }
         }
-        return NO;
+        if (pairs.count) return NO;
     }
     uint32_t pPage = getIntProperty(device, CFSTR(kIOHIDPrimaryUsagePageKey));
     uint32_t pUsage = getIntProperty(device, CFSTR(kIOHIDPrimaryUsageKey));
@@ -72,23 +72,18 @@ static void inspectElementRanges(IOHIDDeviceRef device, uint32_t *outMaxX, uint3
         uint32_t usage = IOHIDElementGetUsage(el);
         CFIndex lmax = IOHIDElementGetLogicalMax(el);
         if (lmax <= 0) continue;
-        if ((page == 0x0001 || page == 0xFF0D) && usage == 0x0030 && (uint32_t)lmax > *outMaxX) *outMaxX = (uint32_t)lmax;
-        if ((page == 0x0001 || page == 0xFF0D) && usage == 0x0031 && (uint32_t)lmax > *outMaxY) *outMaxY = (uint32_t)lmax;
+        /* Vendor digitizer usage 0x30 is pressure. Treating it as X as
+         * well collapses the mapping range on unknown tablets. */
+        if (page == 0x0001 && usage == 0x0030 && (uint32_t)lmax > *outMaxX) *outMaxX = (uint32_t)lmax;
+        if (page == 0x0001 && usage == 0x0031 && (uint32_t)lmax > *outMaxY) *outMaxY = (uint32_t)lmax;
         if ((page == 0x000D || page == 0xFF0D) && usage == 0x0030 && (uint32_t)lmax > *outMaxP) *outMaxP = (uint32_t)lmax;
     }
     CFRelease(elems);
 }
 
-static BOOL setDeviceModeWithRetry(IOHIDDeviceRef device, uint8_t modeByte, int attempts) {
-    uint8_t report[2] = { 0x02, modeByte };
-    for (int i = 0; i < attempts; i++) {
-        IOReturn kr = IOHIDDeviceSetReport(device, kIOHIDReportTypeFeature, 0x02, report, sizeof(report));
-        if (kr == kIOReturnSuccess) {
-            return YES;
-        }
-        usleep(50000); /* 50ms backoff */
-    }
-    return NO;
+static IOReturn setDeviceMode(IOHIDDeviceRef device, uint8_t mode) {
+    uint8_t report[] = { 0x02, mode };
+    return IOHIDDeviceSetReport(device, kIOHIDReportTypeFeature, report[0], report, sizeof(report));
 }
 
 static void onDeviceMatched(void *ctx, IOReturn result, void *sender, IOHIDDeviceRef device);
@@ -118,7 +113,9 @@ static void onDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSumm
     EventPoster *_poster;
     BOOL _started;
     BOOL _sleeping;
-    BOOL _deviceWasOpenBeforeSleep;
+    NSUInteger _generation;
+    CGDirectDisplayID _preferredDisplayID;
+    BOOL _modeSwitched;
     BOOL _displayCallbackRegistered;
     NSString *_connectedModelName;
     uint16_t _connectedProductID;
@@ -163,19 +160,27 @@ static void onDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSumm
     return _lastOpenFailedTCC;
 }
 
+- (void)setMapMode:(TabletMapMode)mode {
+    if (_mapMode != mode) [self resetStateAndEmitReleases];
+    _mapMode = mode;
+}
+
 - (void)setTargetDisplayID:(CGDirectDisplayID)targetDisplayID {
-    _targetDisplayID = targetDisplayID;
+    _preferredDisplayID = targetDisplayID;
     [self refreshDisplayBounds];
 }
 
 - (void)refreshDisplayBounds {
-    CGDirectDisplayID did = _targetDisplayID;
+    CGDirectDisplayID did = _preferredDisplayID;
+    if (!did || !CGDisplayIsActive(did)) did = CGMainDisplayID();
     CGRect bounds = CGDisplayBounds(did);
-    if (bounds.size.width <= 0 || bounds.size.height <= 0) {
-        did = CGMainDisplayID();
-        _targetDisplayID = did;
-        bounds = CGDisplayBounds(did);
+    if (CGRectIsEmpty(bounds) || CGRectIsInfinite(bounds)) return;
+    if (_targetDisplayID != did || _displayRect.x != bounds.origin.x ||
+        _displayRect.y != bounds.origin.y || _displayRect.width != bounds.size.width ||
+        _displayRect.height != bounds.size.height) {
+        [self resetStateAndEmitReleases];
     }
+    _targetDisplayID = did;
     _displayRect.x = bounds.origin.x;
     _displayRect.y = bounds.origin.y;
     _displayRect.width = bounds.size.width;
@@ -214,7 +219,8 @@ static void onDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSumm
 
     [self refreshDisplayBounds];
 
-    _hidManager = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);
+    /* Open and schedule only the selected pen, never the auxiliary HID interfaces. */
+    _hidManager = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDManagerOptionIndependentDevices);
     if (!_hidManager) return NO;
 
     /* CRITICAL: Match by VendorID ONLY (0x056A) because devices like CTL-472
@@ -255,9 +261,10 @@ static void onDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSumm
     IOHIDDeviceRegisterInputReportCallback(_activeDevice, buf, bufLen, NULL, NULL);
     IOHIDDeviceUnscheduleFromRunLoop(_activeDevice, CFRunLoopGetMain(), kCFRunLoopCommonModes);
 
-    if (restoreMouseMode) {
-        setDeviceModeWithRetry(_activeDevice, 0x01, 2);
+    if (restoreMouseMode && _modeSwitched && setDeviceMode(_activeDevice, 0x01) != kIOReturnSuccess) {
+        NSLog(@"shuweiban: 无法恢复鼠标模式");
     }
+    _modeSwitched = NO;
 
     IOHIDDeviceClose(_activeDevice, kIOHIDOptionsTypeNone);
     CFRelease(_activeDevice);
@@ -267,6 +274,9 @@ static void onDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSumm
 }
 
 - (void)stopAndRestoreMouseMode:(BOOL)restoreMouseMode {
+    ++_generation;
+    _initializationFailed = NO;
+    _lastOpenFailedTCC = NO;
     [self closeActiveDeviceRestoreMouseMode:restoreMouseMode];
 
     if (_hidManager) {
@@ -289,51 +299,20 @@ static void onDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSumm
 - (BOOL)reinitializeActiveDevice {
     if (!_activeDevice) return NO;
     [self resetStateAndEmitReleases];
-    return setDeviceModeWithRetry(_activeDevice, 0x02, 3);
+    return !_modeSwitched || setDeviceMode(_activeDevice, 0x02) == kIOReturnSuccess;
 }
 
 - (void)handleSystemWillSleep {
     _sleeping = YES;
-    _deviceWasOpenBeforeSleep = (_activeDevice != NULL);
-    [self resetStateAndEmitReleases];
+    ++_generation;
+    [self closeActiveDeviceRestoreMouseMode:YES];
 }
 
 - (void)handleSystemDidWake {
+    if (!_sleeping) return;
     _sleeping = NO;
-    if (!_activeDevice) {
-        /* Device disappeared while asleep. If it was open before sleep, restart
-         * the manager once so a device that failed to re-trigger matching is
-         * re-enumerated instead of leaving the driver dead until replug. */
-        if (_deviceWasOpenBeforeSleep && _started) {
-            _deviceWasOpenBeforeSleep = NO;
-            __weak typeof(self) weakSelf = self;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                __strong typeof(weakSelf) s = weakSelf;
-                if (s && s->_started && !s->_sleeping && !s->_activeDevice) {
-                    [s restartManagerForRecovery];
-                }
-            });
-        }
-        return;
-    }
-    _deviceWasOpenBeforeSleep = NO;
-    /* Hardware resets to mouse mode across sleep; re-send tablet mode with staggered retries. */
-    __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        __strong typeof(weakSelf) s = weakSelf;
-        if (s && s->_activeDevice && !s->_sleeping) {
-            setDeviceModeWithRetry(s->_activeDevice, 0x02, 3);
-        }
-    });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        __strong typeof(weakSelf) s = weakSelf;
-        if (s && s->_activeDevice && !s->_sleeping) {
-            /* If the handle went stale across sleep, re-enumerate once. */
-            if (!setDeviceModeWithRetry(s->_activeDevice, 0x02, 3)) {
-                [s restartManagerForRecovery];
-            }
-        }
-    });
+    /* Re-enumerate even if the first tablet was attached during sleep. */
+    if (_started) [self restartManagerForRecovery];
 }
 
 - (void)restartManagerForRecovery {
@@ -344,7 +323,7 @@ static void onDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSumm
 }
 
 - (void)handleDeviceMatched:(IOHIDDeviceRef)device {
-    if (!device) return;
+    if (!device || _sleeping || !_started || _activeDevice) return;
     uint32_t vid = getIntProperty(device, CFSTR(kIOHIDVendorIDKey));
     uint32_t pid = getIntProperty(device, CFSTR(kIOHIDProductIDKey));
     if (vid != TABLET_VENDOR_ID) return;
@@ -353,38 +332,44 @@ static void onDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSumm
     if (known && known->is_touch_only) return;
     if (!deviceHasPenUsage(device)) return;
 
-    /* Already driving this exact device? */
-    if (_activeDevice == device) return;
-    /* Already driving another tablet? Ignore secondary interface. */
-    if (_activeDevice != NULL) return;
-
     [self openMatchedDevice:device retryAttempt:0];
 }
 
 - (void)openMatchedDevice:(IOHIDDeviceRef)device retryAttempt:(int)attempt {
-    if (!device || _activeDevice == device || _activeDevice != NULL || !_started) return;
+    if (!device || _activeDevice || !_started || _sleeping) return;
 
     uint32_t pid = getIntProperty(device, CFSTR(kIOHIDProductIDKey));
     const TabletSpec *known = TabletFindSpec((uint16_t)pid);
 
     /* macOS 10.15+: MUST open with kIOHIDOptionsTypeNone (0), never SeizeDevice. */
     IOReturn kr = IOHIDDeviceOpen(device, kIOHIDOptionsTypeNone);
+    /* Standard pen interfaces may have no mode feature report at all. */
+    BOOL switchMode = getIntProperty(device, CFSTR(kIOHIDMaxFeatureReportSizeKey)) >= 2 ||
+                      getIntProperty(device, CFSTR(kIOHIDPrimaryUsagePageKey)) == 1;
+    if (kr == kIOReturnSuccess && switchMode) {
+        kr = setDeviceMode(device, 0x02);
+        if (kr != kIOReturnSuccess) IOHIDDeviceClose(device, kIOHIDOptionsTypeNone);
+    }
     if (kr != kIOReturnSuccess) {
         BOOL tccFailure = (kr == kIOReturnNotPermitted);
-        if (tccFailure) {
-            _lastOpenFailedTCC = YES;
-        }
+        _lastOpenFailedTCC = tccFailure;
+        _initializationFailed = !tccFailure;
         [self notifyDelegate];
         if (!tccFailure && attempt < 3) {
             /* Transient failures (hub reset during hot-plug, brief exclusive
              * access by another client) recover with a short backoff retry. */
+            NSUInteger generation = _generation;
             CFRetain(device);
             double delay = (attempt == 0) ? 0.5 : ((attempt == 1) ? 1.5 : 3.0);
             __weak typeof(self) weakSelf = self;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 __strong typeof(weakSelf) s = weakSelf;
-                if (s) {
-                    [s openMatchedDevice:device retryAttempt:attempt + 1];
+                if (s && generation == s->_generation && s->_hidManager && !s->_activeDevice) {
+                    CFSetRef devices = IOHIDManagerCopyDevices(s->_hidManager);
+                    if (devices && CFSetContainsValue(devices, device)) {
+                        [s openMatchedDevice:device retryAttempt:attempt + 1];
+                    }
+                    if (devices) CFRelease(devices);
                 }
                 CFRelease(device);
             });
@@ -393,6 +378,8 @@ static void onDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSumm
     }
 
     _lastOpenFailedTCC = NO;
+    _initializationFailed = NO;
+    _modeSwitched = switchMode;
     CFRetain(device);
     _activeDevice = device;
 
@@ -413,6 +400,8 @@ static void onDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSumm
         uint8_t *newBuf = realloc(_reportBuffer, needed);
         if (!newBuf) {
             /* Cannot register an input callback without a valid buffer. */
+            if (_modeSwitched) setDeviceMode(device, 0x01);
+            _initializationFailed = YES;
             CFRelease(_activeDevice);
             _activeDevice = NULL;
             _connectedModelName = nil;
@@ -435,29 +424,28 @@ static void onDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSumm
     IOHIDDeviceRegisterInputReportCallback(_activeDevice, _reportBuffer, (CFIndex)_reportBufferSize,
                                            onInputReport, (__bridge void *)self);
 
-    /* Switch tablet firmware to absolute tablet packet mode ({0x02, 0x02}),
-     * and re-assert once after 1.0s for slow USB hubs during hot-plug. */
-    setDeviceModeWithRetry(_activeDevice, 0x02, 3);
-    IOHIDDeviceRef openedDev = _activeDevice;
-    __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        __strong typeof(weakSelf) s = weakSelf;
-        if (s && s->_activeDevice == openedDev && !s->_sleeping) {
-            setDeviceModeWithRetry(s->_activeDevice, 0x02, 2);
-        }
-    });
-
     [self notifyDelegate];
 }
 
 - (void)handleDeviceRemoved:(IOHIDDeviceRef)device {
-    if (!_activeDevice || _activeDevice != device) return;
+    if (_activeDevice && _activeDevice != device) return;
+    ++_generation;
     [self closeActiveDeviceRestoreMouseMode:NO];
+    _initializationFailed = NO;
+    _lastOpenFailedTCC = NO;
     [self notifyDelegate];
+    /* Other connected tablets will not get another match callback. */
+    if (!_hidManager || _sleeping) return;
+    NSSet *devices = CFBridgingRelease(IOHIDManagerCopyDevices(_hidManager));
+    for (id candidate in devices) {
+        IOHIDDeviceRef other = (__bridge IOHIDDeviceRef)candidate;
+        if (other != device) [self handleDeviceMatched:other];
+        if (_activeDevice) break;
+    }
 }
 
 - (void)handleInputReport:(uint8_t *)report length:(CFIndex)len {
-    if (_sleeping || !report || len <= 0) return;
+    if (_sleeping || !_activeDevice || !report || len <= 0) return;
 
     TabletPacket pkt;
     if (!TabletDecodePacket(&_activeSpec, report, (size_t)len, &pkt)) {
@@ -502,6 +490,12 @@ static void onDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSumm
     if (devSet) {
         CFIndex count = CFSetGetCount(devSet);
         const void **vals = calloc((size_t)(count > 0 ? count : 1), sizeof(void *));
+        if (!vals) {
+            CFRelease(devSet);
+            IOHIDManagerClose(mgr, kIOHIDOptionsTypeNone);
+            CFRelease(mgr);
+            return 1;
+        }
         CFSetGetValues(devSet, vals);
         for (CFIndex i = 0; i < count; i++) {
             IOHIDDeviceRef dev = (IOHIDDeviceRef)vals[i];
@@ -561,7 +555,8 @@ static void onInputReport(void *ctx, IOReturn result, void *sender, IOHIDReportT
 }
 
 static void onDisplayReconfigured(CGDirectDisplayID display, CGDisplayChangeSummaryFlags flags, void *ctx) {
-    (void)display; (void)flags;
+    (void)display;
+    if (flags & kCGDisplayBeginConfigurationFlag) return;
     TabletHIDManager *mgr = (__bridge TabletHIDManager *)ctx;
     dispatch_async(dispatch_get_main_queue(), ^{
         [mgr refreshDisplayBounds];

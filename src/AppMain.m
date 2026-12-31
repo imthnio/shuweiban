@@ -20,14 +20,14 @@ static char g_argv0[PATH_MAX];
 
 static BOOL acquireSingleInstanceLock(void) {
     NSString *cachesDir = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
-    if (!cachesDir) return YES;
+    if (!cachesDir) return NO;
     [[NSFileManager defaultManager] createDirectoryAtPath:cachesDir
                               withIntermediateDirectories:YES
                                                attributes:nil
                                                     error:nil];
     NSString *lockPath = [cachesDir stringByAppendingPathComponent:@"com.tablet.driver.lock"];
-    int fd = open(lockPath.fileSystemRepresentation, O_CREAT | O_RDWR, 0600);
-    if (fd < 0) return YES;
+    int fd = open(lockPath.fileSystemRepresentation, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return NO;
     if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
         close(fd);
         return NO;
@@ -96,7 +96,7 @@ static NSImage *createMenuBarIcon(void) {
     BOOL _agentMode;
     BOOL _tccRestarted;
     BOOL _guidedWaitingForAX;
-    BOOL _prevInputMonitoring;
+    BOOL _sessionInactive;
     BOOL _promptedOnce;
     BOOL _shuttingDown;
     NSTimeInterval _lastStartRetryTime;
@@ -121,11 +121,6 @@ static NSImage *createMenuBarIcon(void) {
      * launches the app at login without a Dock icon (LSUIElement). */
     [self ensureLoginItemRegistered];
 
-    /* Prevent macOS App Nap from throttling HID event processing. */
-    _activityToken = [[NSProcessInfo processInfo]
-        beginActivityWithOptions:(NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical)
-                          reason:@"实时数位板输入处理"];
-
     /* Load saved preferences */
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     TabletMapMode savedMode = (TabletMapMode)[defaults integerForKey:PREF_KEY_MAP_MODE];
@@ -138,25 +133,18 @@ static NSImage *createMenuBarIcon(void) {
     _hid.mapMode = savedMode;
 
     NSNumber *savedDisplay = [defaults objectForKey:PREF_KEY_DISPLAY_ID];
-    if (savedDisplay) {
-        CGDirectDisplayID did = (CGDirectDisplayID)savedDisplay.unsignedIntValue;
-        CGRect b = CGDisplayBounds(did);
-        if (b.size.width > 0 && b.size.height > 0) {
-            _hid.targetDisplayID = did;
-        }
+    if ([savedDisplay isKindOfClass:NSNumber.class]) {
+        _hid.targetDisplayID = savedDisplay.unsignedIntValue;
     }
 
     [self buildStatusBar];
-
-    _prevInputMonitoring = [EventPoster hasInputMonitoringAccess];
-
-    /* Start HID monitoring */
-    [_hid start];
+    if ([self allPermissionsGranted]) [_hid start];
 
     /* Register sleep/wake/session notifications */
     NSNotificationCenter *wnc = [[NSWorkspace sharedWorkspace] notificationCenter];
     [wnc addObserver:self selector:@selector(onWillSleep:) name:NSWorkspaceWillSleepNotification object:nil];
     [wnc addObserver:self selector:@selector(onDidWake:) name:NSWorkspaceDidWakeNotification object:nil];
+    [wnc addObserver:self selector:@selector(onSessionInactive:) name:NSWorkspaceSessionDidResignActiveNotification object:nil];
     [wnc addObserver:self selector:@selector(onSessionActive:) name:NSWorkspaceSessionDidBecomeActiveNotification object:nil];
 
     /* Listen for reopen notification when user double-clicks the app again */
@@ -169,16 +157,7 @@ static NSImage *createMenuBarIcon(void) {
     /* Async-signal-safe termination handlers */
     [self setupSignalHandlers];
 
-    /* Consume one-time post-install marker if present. */
-    BOOL firstInstall = NO;
-    NSString *cachesDir = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
-    if (cachesDir) {
-        NSString *markerPath = [cachesDir stringByAppendingPathComponent:@"com.tablet.driver.first_install"];
-        if ([[NSFileManager defaultManager] fileExistsAtPath:markerPath]) {
-            [[NSFileManager defaultManager] removeItemAtPath:markerPath error:nil];
-            firstInstall = YES;
-        }
-    }
+    BOOL firstInstall = [NSProcessInfo.processInfo.arguments containsObject:@"--post-install"];
 
     /* Update UI and request permissions once if missing */
     [self updateMenuState];
@@ -218,7 +197,9 @@ static NSImage *createMenuBarIcon(void) {
         /* Only register the installed copy; running the app from a build
          * directory or Downloads must not create a login item for that path. */
         NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
-        if (![bundlePath hasPrefix:@"/Applications/"]) return;
+        if (![bundlePath isEqualToString:@"/Applications/shuweiban.app"]) return;
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        if ([defaults boolForKey:@"LoginItemConfigured"]) return;
 
         SMAppService *service = [SMAppService mainAppService];
         SMAppServiceStatus status = service.status;
@@ -226,8 +207,10 @@ static NSImage *createMenuBarIcon(void) {
             NSError *error = nil;
             if (![service registerAndReturnError:&error]) {
                 NSLog(@"shuweiban: failed to register login item: %@", error);
+                return;
             }
         }
+        [defaults setBool:YES forKey:@"LoginItemConfigured"];
     }
 }
 
@@ -349,11 +332,16 @@ static NSImage *createMenuBarIcon(void) {
     BOOL ax = [EventPoster hasAccessibilityAccess];
     BOOL im = [EventPoster hasInputMonitoringAccess];
 
-    if (!ax || !im) {
+    if (!ax || !im || _hid.lastOpenFailedTCC) {
         _statusLine.title = @"等待系统权限授权";
         _statusItem.length = NSVariableStatusItemLength;
         _statusItem.button.title = @" !";
         _statusItem.button.toolTip = @"shuweiban（等待系统权限授权）";
+    } else if (_hid.initializationFailed || !_hid.isStarted) {
+        _statusLine.title = @"初始化失败，请检查驱动冲突或重新初始化";
+        _statusItem.length = NSVariableStatusItemLength;
+        _statusItem.button.title = @" !";
+        _statusItem.button.toolTip = _statusLine.title;
     } else if (_hid.connectedModelName) {
         _statusLine.title = [NSString stringWithFormat:@"已连接：%@", _hid.connectedModelName];
         _statusItem.length = NSSquareStatusItemLength;
@@ -370,11 +358,20 @@ static NSImage *createMenuBarIcon(void) {
     _permHeader.hidden = !showPerms;
     _axItem.hidden = ax;
     _imItem.hidden = im && !_hid.lastOpenFailedTCC;
-    /* AX can be on while the separate PostEvent grant is still missing;
-     * tell the user to toggle the existing switch off and on again. */
-    _axItem.title = ([EventPoster isAXTrusted] && !ax)
-        ? @"刷新“辅助功能”授权（关闭再开启开关）…"
-        : @"授权“辅助功能”…";
+    NSOperatingSystemVersion version = {27, 3, 0};
+    NSString *permission = [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:version]
+        ? @"系统与App保护覆盖" : @"辅助功能";
+    _axItem.title = [NSString stringWithFormat:(!ax && [EventPoster isAXTrusted])
+        ? @"刷新“%@”授权…" : @"授权“%@”…", permission];
+
+    if (_hid.isDeviceOpen && !_activityToken) {
+        _activityToken = [NSProcessInfo.processInfo
+            beginActivityWithOptions:(NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical)
+                              reason:@"实时数位板输入处理"];
+    } else if (!_hid.isDeviceOpen && _activityToken) {
+        [NSProcessInfo.processInfo endActivity:_activityToken];
+        _activityToken = nil;
+    }
 
     _modeFullItem.state = (_hid.mapMode == MAP_MODE_FULL) ? NSControlStateValueOn : NSControlStateValueOff;
     _modePropItem.state = (_hid.mapMode == MAP_MODE_FORCE_PROPORTIONS) ? NSControlStateValueOn : NSControlStateValueOff;
@@ -383,21 +380,19 @@ static NSImage *createMenuBarIcon(void) {
 }
 
 - (void)updateTCCPolling {
-    BOOL needPoll = ![self allPermissionsGranted] || _hid.lastOpenFailedTCC || !_hid.isStarted;
-    if (needPoll && !_tccTimer) {
-        _tccTimer = [NSTimer scheduledTimerWithTimeInterval:1.5
-                                                     target:self
-                                                   selector:@selector(pollTCC:)
-                                                   userInfo:nil
-                                                    repeats:YES];
-    } else if (!needPoll && _tccTimer) {
-        [_tccTimer invalidate];
-        _tccTimer = nil;
-    }
+    if (_shuttingDown || _sessionInactive) return;
+    BOOL waiting = ![self allPermissionsGranted] || _hid.lastOpenFailedTCC || !_hid.isStarted;
+    NSTimeInterval interval = waiting ? 1.5 : 10.0;
+    if (_tccTimer && _tccTimer.timeInterval == interval) return;
+    [_tccTimer invalidate];
+    _tccTimer = [NSTimer scheduledTimerWithTimeInterval:interval target:self
+                                              selector:@selector(pollTCC:) userInfo:nil repeats:YES];
+    _tccTimer.tolerance = interval * 0.1;
 }
 
 - (void)pollTCC:(NSTimer *)timer {
     (void)timer;
+    if (_sessionInactive || _shuttingDown) return;
     if (_guidedWaitingForAX && [EventPoster hasAccessibilityAccess]) {
         _guidedWaitingForAX = NO;
         if (![EventPoster hasInputMonitoringAccess]) {
@@ -407,42 +402,27 @@ static NSImage *createMenuBarIcon(void) {
         }
     }
 
-    BOOL imNow = [EventPoster hasInputMonitoringAccess];
-    BOOL permissionJustGranted = (imNow && !_prevInputMonitoring);
-    BOOL tccFailureUnhandled = (_hid.lastOpenFailedTCC && !_tccRestarted);
-
-    if (imNow && (permissionJustGranted || tccFailureUnhandled)) {
-        _prevInputMonitoring = YES;
-        /* Restart cleanly via execv AT MOST ONCE if macOS previously denied IOHIDDeviceOpen,
-         * so the process receives the refreshed TCC token without reboot or infinite loop. */
-        if (_hid.lastOpenFailedTCC && !_tccRestarted && g_argv0[0] != '\0') {
+    if (![self allPermissionsGranted]) {
+        if (_hid.isStarted || _hid.lastOpenFailedTCC) [_hid stopAndRestoreMouseMode:YES];
+        _lastStartRetryTime = 0;
+    } else if (_hid.lastOpenFailedTCC || !_hid.isStarted) {
+        /* A stale TCC token may require a fresh process. CLOEXEC releases
+         * the lock only on success, so a failed exec keeps our instance safe. */
+        if (_hid.lastOpenFailedTCC && !_tccRestarted && g_argv0[0]) {
             _tccRestarted = YES;
-            [_hid stopAndRestoreMouseMode:NO];
-            releaseSingleInstanceLock();
-            if (_agentMode) {
-                char *args[] = { g_argv0, "--agent", "--tcc-restarted", NULL };
-                execv(g_argv0, args);
-            } else {
-                char *args[] = { g_argv0, "--tcc-restarted", NULL };
-                execv(g_argv0, args);
-            }
-            /* execv failed: fall through to an in-process restart. */
+            [_hid stopAndRestoreMouseMode:YES];
+            char *args[] = { g_argv0, "--tcc-restarted", _agentMode ? "--agent" : NULL, NULL };
+            execv(g_argv0, args);
+            NSLog(@"shuweiban: execv failed: %s", strerror(errno));
         }
-        [_hid stopAndRestoreMouseMode:NO];
-        [_hid start];
-    } else {
-        _prevInputMonitoring = imNow;
-        /* Throttled recovery for persistent failures (TCC token still stale
-         * after the one-shot execv, or a non-permission open failure). Never
-         * tear down and reopen the device every poll tick. */
-        if (imNow && (_hid.lastOpenFailedTCC || !_hid.isStarted) && !_hid.isDeviceOpen) {
-            NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-            if (now - _lastStartRetryTime >= 5.0) {
-                _lastStartRetryTime = now;
-                [_hid stopAndRestoreMouseMode:NO];
-                [_hid start];
-            }
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        if (!_lastStartRetryTime || now - _lastStartRetryTime >= 5.0) {
+            _lastStartRetryTime = now;
+            [_hid stopAndRestoreMouseMode:YES];
+            [_hid start];
         }
+    } else if (_tccTimer && _tccTimer.timeInterval == 10.0) {
+        return;
     }
     [self updateMenuState];
     [self updateTCCPolling];
@@ -487,11 +467,16 @@ static NSImage *createMenuBarIcon(void) {
 
 - (void)reinitTablet:(id)sender {
     (void)sender;
+    if (_sessionInactive || ![self allPermissionsGranted]) {
+        [self pollTCC:nil];
+        return;
+    }
     if (![_hid reinitializeActiveDevice]) {
-        [_hid stopAndRestoreMouseMode:NO];
+        [_hid stopAndRestoreMouseMode:YES];
         [_hid start];
     }
     [self updateMenuState];
+    [self updateTCCPolling];
 }
 
 - (void)quitDriver:(id)sender {
@@ -518,16 +503,29 @@ static NSImage *createMenuBarIcon(void) {
 - (void)onWillSleep:(NSNotification *)n {
     (void)n;
     [_hid handleSystemWillSleep];
+    [self updateMenuState];
 }
 
 - (void)onDidWake:(NSNotification *)n {
     (void)n;
+    if (![self allPermissionsGranted]) [_hid stopAndRestoreMouseMode:YES];
     [_hid handleSystemDidWake];
+    [self pollTCC:nil];
+}
+
+- (void)onSessionInactive:(NSNotification *)n {
+    (void)n;
+    _sessionInactive = YES;
+    [_tccTimer invalidate];
+    _tccTimer = nil;
+    [_hid stopAndRestoreMouseMode:YES];
+    [self updateMenuState];
 }
 
 - (void)onSessionActive:(NSNotification *)n {
-    (void)n;
-    [_hid handleSystemDidWake];
+    _sessionInactive = NO;
+    _lastStartRetryTime = 0;
+    [self onDidWake:n];
 }
 
 - (void)onReopen:(NSNotification *)n {
@@ -604,6 +602,15 @@ int main(int argc, const char *argv[]) {
             if (strcmp(argv[i], "--probe") == 0) {
                 return [TabletHIDManager runProbe];
             }
+            if (strcmp(argv[i], "--unregister-login-item") == 0) {
+                SMAppService *service = [SMAppService mainAppService];
+                if (service.status == SMAppServiceStatusNotRegistered ||
+                    service.status == SMAppServiceStatusNotFound) return 0;
+                NSError *error = nil;
+                if ([service unregisterAndReturnError:&error]) return 0;
+                NSLog(@"shuweiban: failed to unregister login item: %@", error);
+                return 1;
+            }
             if (strcmp(argv[i], "--agent") == 0) {
                 agentMode = YES;
             }
@@ -628,7 +635,7 @@ int main(int argc, const char *argv[]) {
 
         NSApplication *app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
-        AppDelegate *delegate = [[AppDelegate alloc] initWithAgentMode:agentMode tccRestarted:tccRestarted];
+        __attribute__((objc_precise_lifetime)) AppDelegate *delegate = [[AppDelegate alloc] initWithAgentMode:agentMode tccRestarted:tccRestarted];
         app.delegate = delegate;
         [app run];
         releaseSingleInstanceLock();

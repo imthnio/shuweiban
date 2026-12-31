@@ -1,3 +1,6 @@
+#if !defined(CGEventPost)
+#error "Build with the test interception flags before running"
+#endif
 #import <Cocoa/Cocoa.h>
 #import "EventPoster.h"
 #include <assert.h>
